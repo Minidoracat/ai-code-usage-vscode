@@ -231,5 +231,12 @@
     "sql.js": "^1.14.2",
     "typescript": "^5.9.0",
     "uplot": "^1.6.32"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "glob": "^15.0.9",
+      "minimatch": "^11.0.19",
+      "css-what": "^8.1.0"
+    }
   }
 }
