@@ -59,6 +59,8 @@ export type UsageRecord = {
   /** Set when the source cannot be priced from its token counts (e.g. ambiguous cache accounting). */
   pricing?: "unavailable";
   source: SourceMeta;
+  /** Identity of the provider response; records sharing it are copies counted once. */
+  dedupeKey?: string;
   raw?: unknown;
 };
 

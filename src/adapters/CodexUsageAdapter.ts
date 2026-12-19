@@ -5,20 +5,26 @@ import type { UsageFileParseOutcome } from "./JsonUsageAdapter";
 import { streamJsonlLines, tailMatches } from "./jsonlStream";
 
 const modelContextPaths = ["model", "message.model", "response.model", "payload.model", "payload.collaboration_mode.settings.model"];
+const sessionIdPaths = ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"];
+const threadIdPattern = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
 
 type CodexFileContext = {
   sessionId: string;
   currentModel?: string;
   models: Set<string>;
   lastTotalUsage?: CodexTokenCounts;
+  /** Present once the file switched to token_usage_record; ids seen in this parse pass. */
+  responseIds?: Set<string>;
 };
 
 /**
  * Resumable parse state for append-only Codex rollout files. Persisted in the
  * usage cache so a grown file only has its appended tail parsed. The context
  * carries everything line-order-dependent: the model set (for end-of-file
- * model backfill), the session id, and the running total_token_usage needed
- * for delta computation.
+ * model backfill), the session id, the running total_token_usage needed for
+ * delta computation, and whether the file switched to per-response
+ * token_usage_record lines (Codex writes one per response, so the ids
+ * themselves are not persisted).
  */
 export type CodexParseState = {
   parsedBytes: number;
@@ -30,6 +36,7 @@ export type CodexParseState = {
     currentModel?: string;
     models: string[];
     lastTotalUsage?: CodexTokenCounts;
+    responseMode?: boolean;
   };
 };
 
@@ -100,6 +107,7 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
           currentModel: resume.context.currentModel,
           models: new Set(resume.context.models),
           lastTotalUsage: resume.context.lastTotalUsage ? { ...resume.context.lastTotalUsage } : undefined,
+          responseIds: resume.context.responseMode ? new Set() : undefined,
         }
       : {
           sessionId: path.basename(filePath, path.extname(filePath)),
@@ -192,11 +200,19 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
 
     this.updateContext(object, context);
     const payload = asObject(object["payload"]);
-    const usage = this.usageForRecord(object, payload, context);
-    if (object["type"] === "event_msg" && payload?.["type"] === "token_count" && !usage) {
-      const info = payload["info"];
+    const isTokenCount = object["type"] === "event_msg" && payload?.["type"] === "token_count";
+    // Codex persists response usage before its matching cumulative token_count.
+    // Preserve the legacy prefix; after switching, count only response records.
+    if (isTokenCount && context.responseIds) {
+      return;
+    }
+    const usage = object["type"] === "token_usage_record"
+      ? countsFromCodexUsage(asObject(payload?.["usage"]))
+      : this.usageForRecord(object, payload, context);
+    if (isTokenCount && !usage) {
+      const info = payload?.["info"];
       if (info === null || info === undefined) {
-        // Rate-limit-only heartbeats ship `info: null` by design; they carry no token usage and are not import issues.
+        // Rate-limit-only heartbeats carry no token usage and are not import issues.
         return;
       }
       result.warnings.push(issue("warning", "missing_tokens", "Codex token_count event has info but no token usage payload.", filePath, this.provider, line));
@@ -211,10 +227,29 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
       return;
     }
 
+    if (object["type"] === "token_usage_record") {
+      // An empty set still selects response mode; id-less records stay separate.
+      const seen = context.responseIds ??= new Set<string>();
+      // `codex fork` copies the parent's records into the child rollout, whose file name carries the child's thread id.
+      // Skip them only after switching modes, so the copied token_count that follows is skipped too.
+      const fileThreadId = threadIdPattern.exec(path.basename(filePath))?.[0];
+      const threadId = firstString(object, ["payload.thread_id"]);
+      if (fileThreadId && threadId && threadId.toLowerCase() !== fileThreadId.toLowerCase()) {
+        return;
+      }
+      const responseId = firstString(object, ["payload.response_id"]);
+      if (responseId) {
+        if (seen.has(responseId)) {
+          return;
+        }
+        seen.add(responseId);
+      }
+    }
+
     records.push({
       provider: this.provider,
       model: firstString(object, modelContextPaths) ?? context.currentModel,
-      sessionId: firstString(object, ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"]) ?? context.sessionId,
+      sessionId: (object["type"] === "token_usage_record" ? firstString(object, ["payload.thread_id"]) : firstString(object, sessionIdPaths)) ?? context.sessionId,
       startedAt: normalizeIso(firstString(object, ["startedAt", "started_at", "timestamp", "createdAt", "created_at"])),
       endedAt: normalizeIso(firstString(object, ["endedAt", "ended_at", "completedAt", "completed_at"])),
       observedAt: normalizeIso(firstString(object, ["observedAt", "observed_at", "timestamp", "createdAt", "created_at"])) ?? meta.readAt,
@@ -249,7 +284,8 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
       context.currentModel = model;
       context.models.add(model);
     }
-    const sessionId = firstString(object, ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"]);
+    // token_usage_record's payload.session_id is the root thread, which would fold subagent rollouts into it.
+    const sessionId = object["type"] === "token_usage_record" ? undefined : firstString(object, sessionIdPaths);
     if (sessionId) {
       context.sessionId = sessionId;
     }
@@ -285,6 +321,7 @@ function serializeCodexContext(context: CodexFileContext): CodexParseState["cont
     currentModel: context.currentModel,
     models: [...context.models].sort(),
     lastTotalUsage: context.lastTotalUsage ? { ...context.lastTotalUsage } : undefined,
+    responseMode: context.responseIds ? true : undefined,
   };
 }
 
@@ -314,6 +351,7 @@ function validateCodexParseState(value: unknown): CodexParseState | undefined {
     (context.currentModel !== undefined && typeof context.currentModel !== "string") ||
     !Array.isArray(context.models) ||
     context.models.some((model) => typeof model !== "string") ||
+    (context.responseMode !== undefined && typeof context.responseMode !== "boolean") ||
     !validOptionalCounts(context.lastTotalUsage)
   ) {
     return undefined;

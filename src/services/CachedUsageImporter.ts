@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { JsonUsageAdapter, UsageFileRef } from "../adapters/JsonUsageAdapter";
 import { jsonUsageParserVersion } from "../adapters/JsonUsageAdapter";
+import { dedupeRecords } from "../domain/dedupe";
 import type { AdapterImportResult, ImportIssue, SourceMeta, TimeRange, UsageProvider, UsageRecord } from "../domain/types";
 
 const cacheSchemaVersion = 1;
@@ -567,6 +568,9 @@ export class CachedUsageImporter {
       }
       await report({ rangeComplete: false });
     }
+    // Copies across files; only this fresh array, since shard order backs incremental appends.
+    // shortcut: copies whose timestamps straddle the range edge count once per range; upgrade to a global key index if reported.
+    dedupeRecords(records);
     return { records, errors };
   }
 

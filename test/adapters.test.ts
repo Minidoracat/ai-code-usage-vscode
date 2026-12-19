@@ -174,6 +174,139 @@ test("Claude adapter splits nested cache creation durations", async () => {
   }
 });
 
+test("Claude adapter counts issue #10's split response once", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-claude-issue10-"));
+  // Verbatim from issue #10: thinking / text / tool_use lines of one API response.
+  const usage = '"usage":{"input_tokens":2,"output_tokens":500,"cache_creation_input_tokens":1000,"cache_read_input_tokens":90000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1000}}';
+  const lines = [
+    `{"type":"assistant","sessionId":"s1","requestId":"req_A","timestamp":"2026-09-10T08:00:00.000Z","message":{"id":"msg_A","model":"claude-opus-5","role":"assistant","content":[{"type":"thinking","thinking":""}],${usage}}}`,
+    `{"type":"assistant","sessionId":"s1","requestId":"req_A","timestamp":"2026-09-10T08:00:01.000Z","message":{"id":"msg_A","model":"claude-opus-5","role":"assistant","content":[{"type":"text","text":"Let me read the file."}],${usage}}}`,
+    `{"type":"assistant","sessionId":"s1","requestId":"req_A","timestamp":"2026-09-10T08:00:02.000Z","message":{"id":"msg_A","model":"claude-opus-5","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}],${usage}}}`,
+  ];
+  try {
+    const filePath = path.join(dir, "test.jsonl");
+    await writeFile(filePath, lines.join("\n"));
+
+    const result = await new ClaudeUsageAdapter().importUsageFile(filePath);
+
+    assert.equal(result.records.length, 1);
+    assert.equal(result.records[0]?.tokens.output, 500);
+    assert.equal(result.records[0]?.tokens.cacheWrite1h, 1000);
+    assert.equal(result.records[0]?.tokens.cacheRead, 90000);
+    assert.equal(result.records[0]?.startedAt, "2026-09-10T08:00:00.000Z");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Claude adapter counts one assistant response once across duplicated transcript lines", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-claude-dedupe-"));
+  const assistant = (
+    timestamp: string,
+    usage: Record<string, number>,
+    ids: { sessionId?: string; requestId?: string; messageId?: string },
+  ): string =>
+    JSON.stringify({
+      type: "assistant",
+      timestamp,
+      sessionId: ids.sessionId ?? "session-a",
+      requestId: ids.requestId,
+      message: { id: ids.messageId, model: "claude-sonnet-4-6", usage },
+    });
+  // Claude repeats the whole response usage on every content-block line.
+  const responseUsage = { input_tokens: 1000, cache_creation_input_tokens: 200, cache_read_input_tokens: 50, output_tokens: 300 };
+  try {
+    await writeFile(
+      path.join(dir, "session.jsonl"),
+      [
+        JSON.stringify({ type: "user", timestamp: "2026-04-30T08:00:00.000Z", sessionId: "session-a" }),
+        // thinking / text / tool_use lines of one response
+        assistant("2026-04-30T08:01:00.000Z", responseUsage, { requestId: "req-1", messageId: "msg-1" }),
+        assistant("2026-04-30T08:01:00.000Z", responseUsage, { requestId: "req-1", messageId: "msg-1" }),
+        assistant("2026-04-30T08:01:00.000Z", responseUsage, { requestId: "req-1", messageId: "msg-1" }),
+        // streaming snapshots of one response: only the final total counts
+        assistant("2026-04-30T08:02:00.000Z", { input_tokens: 10, output_tokens: 5 }, { requestId: "req-2", messageId: "msg-2" }),
+        assistant("2026-04-30T08:02:01.000Z", { input_tokens: 10, output_tokens: 90 }, { requestId: "req-2", messageId: "msg-2" }),
+        // equal totals: the first record stays
+        assistant("2026-04-30T08:03:00.000Z", { input_tokens: 5, output_tokens: 5 }, { requestId: "req-3", messageId: "msg-3" }),
+        assistant("2026-04-30T08:04:00.000Z", { input_tokens: 10 }, { requestId: "req-3", messageId: "msg-3" }),
+        // same message id, retried request
+        assistant("2026-04-30T08:05:00.000Z", { input_tokens: 7, output_tokens: 3 }, { requestId: "req-retry", messageId: "msg-1" }),
+        // no request id: never merged
+        assistant("2026-04-30T08:06:00.000Z", { input_tokens: 1, output_tokens: 1 }, { messageId: "msg-4" }),
+        // same ids copied into another session's transcript
+        assistant("2026-04-30T08:07:00.000Z", { input_tokens: 2, output_tokens: 2 }, { sessionId: "session-b", requestId: "req-1", messageId: "msg-1" }),
+      ].join("\n"),
+    );
+    // A copy in another file merges into the first file's record; the later file's own response stays.
+    await writeFile(
+      path.join(dir, "zz-session.jsonl"),
+      [
+        assistant("2026-04-30T08:08:00.000Z", { input_tokens: 11, output_tokens: 9 }, { sessionId: "session-c", requestId: "req-1", messageId: "msg-1" }),
+        assistant("2026-04-30T08:08:00.000Z", { input_tokens: 11, output_tokens: 9 }, { sessionId: "session-c", requestId: "req-1", messageId: "msg-1" }),
+        assistant("2026-04-30T08:09:00.000Z", { input_tokens: 12, output_tokens: 1 }, { sessionId: "session-c", requestId: "req-5", messageId: "msg-5" }),
+      ].join("\n"),
+    );
+
+    const result = await new ClaudeUsageAdapter(dir).importUsage();
+
+    assert.equal(result.records.length, 6);
+    assert.deepEqual(result.records[0]?.tokens, { input: 1000, output: 300, cacheRead: 50, cacheWrite5m: 200 });
+    assert.equal(result.records[0]?.sessionId, "session-a");
+    assert.equal(result.records[1]?.tokens.input, 10);
+    assert.equal(result.records[1]?.tokens.output, 90);
+    assert.equal(result.records[2]?.startedAt, "2026-04-30T08:03:00.000Z");
+    assert.equal(result.records[2]?.tokens.output, 5);
+    assert.equal(result.records[3]?.tokens.input, 7);
+    assert.equal(result.records[4]?.tokens.input, 1);
+    assert.equal(result.records[5]?.sessionId, "session-c");
+    assert.deepEqual(result.records[5]?.tokens, { input: 12, output: 1 });
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.warnings, []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Claude adapter dedupes JSON exports and keeps non-transcript rows separate", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-claude-dedupe-json-"));
+  const usageRow = (timestamp: string, outputTokens: number): unknown => ({
+    type: "assistant",
+    timestamp,
+    sessionId: "session-json",
+    requestId: "req-9",
+    message: { id: "msg-9", model: "claude-sonnet-4-6", usage: { input_tokens: 100, output_tokens: outputTokens } },
+  });
+  try {
+    await writeFile(
+      path.join(dir, "export.json"),
+      JSON.stringify([
+        // one response written twice: partial snapshot, then the final total
+        usageRow("2026-04-30T09:00:00.000Z", 10),
+        usageRow("2026-04-30T09:00:01.000Z", 40),
+        // flat rows carry no response identity, so identical ones stay separate
+        { model: "claude-sonnet-4-6", sessionId: "session-json", startedAt: "2026-04-30T09:01:00.000Z", inputTokens: 5, outputTokens: 1 },
+        { model: "claude-sonnet-4-6", sessionId: "session-json", startedAt: "2026-04-30T09:01:00.000Z", inputTokens: 5, outputTokens: 1 },
+        { type: "assistant", requestId: "req-generic", message: { id: "msg-generic", usage: {} }, tokens: { input: 3, output: 2 } },
+        { type: "assistant", requestId: "req-generic", message: { id: "msg-generic", usage: {} }, tokens: { input: 3, output: 2 } },
+      ]),
+    );
+
+    const result = await new ClaudeUsageAdapter(dir).importUsage();
+
+    assert.equal(result.records.length, 5);
+    assert.equal(result.records[0]?.tokens.output, 40);
+    assert.equal(result.records[1]?.tokens.input, 5);
+    assert.equal(result.records[2]?.tokens.input, 5);
+    assert.equal(result.records[3]?.tokens.input, 3);
+    assert.equal(result.records[4]?.tokens.input, 3);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.warnings, []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("Codex adapter imports nested session directories", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-codex-sessions-"));
   try {
