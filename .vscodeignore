@@ -6,6 +6,9 @@
 .omc/**
 .code-review-graph/**
 .gitnexus/**
+.agents/**
+orca.yaml
+.worktreeinclude
 .vscode/**
 node_modules/**
 src/**
