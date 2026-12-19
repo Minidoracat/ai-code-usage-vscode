@@ -91,7 +91,7 @@ test("a parsed, unchanged file whose span misses the range is skipped without ma
   }
 });
 
-test("cached importer discards an index written by a previous parser version", async () => {
+test("cached importer discards inflated records written by the previous parser version", async () => {
   const fixture = await createFixture();
   try {
     await writeClaudeUsage(path.join(fixture.sourceRoot, "session.jsonl"), { sessionId: "s", timestamp: "2026-05-01T01:00:00.000Z", inputTokens: 3, outputTokens: 1 });
@@ -100,14 +100,16 @@ test("cached importer discards an index written by a previous parser version", a
     await new CachedUsageImporter(fixture.cacheRoot).loadForRange({ sources: [source(fixture.sourceRoot, adapter)], range });
     const indexPath = path.join(fixture.cacheRoot, "index.json");
     const index = JSON.parse(await readFile(indexPath, "utf8")) as { parserVersion: string };
-    index.parserVersion = "local-json-v5-incremental";
+    index.parserVersion = "local-json-v6-grok";
     await writeFile(indexPath, JSON.stringify(index), "utf8");
+    const shard = await readShard(fixture.cacheRoot, "2026-05-01");
+    await writeFile(path.join(fixture.cacheRoot, "records", "claude", "2026-05-01.json"), JSON.stringify([...shard, ...shard]));
 
     const upgraded = await new CachedUsageImporter(fixture.cacheRoot).loadForRange({ sources: [source(fixture.sourceRoot, adapter)], range });
 
     assert.equal(upgraded.cache.status, "cold", "an older parser version forces a rebuild");
     assert.equal(adapter.parseCount, 2);
-    assert.equal(upgraded.imports[0]?.records[0]?.tokens.input, 3);
+    assert.deepEqual(upgraded.imports[0]?.records.map((record) => record.tokens), [{ input: 3, output: 1 }]);
   } finally {
     await fixture.dispose();
   }
@@ -600,6 +602,36 @@ function codexTurnContextLine(timestamp: string, model: string): string {
   return JSON.stringify({ timestamp, type: "turn_context", payload: { model } });
 }
 
+/**
+ * Codex >= 0.153 writes one of these per completed response, before the
+ * cumulative token_count event for the same response. Only `payload.usage` is
+ * per-response; the turn/thread totals are deliberately absurd here so a
+ * parser that reads them fails loudly.
+ */
+function codexTokenUsageRecordLine(timestamp: string, record: { responseId?: string; threadId?: string; input: number; cached?: number; output: number }): string {
+  const cumulative = { input_tokens: 999_999, cached_input_tokens: 999_999, output_tokens: 999_999, total_tokens: 999_999 };
+  return JSON.stringify({
+    timestamp,
+    type: "token_usage_record",
+    payload: {
+      thread_id: record.threadId ?? "thread-fixture",
+      turn_id: "turn-fixture",
+      // The root thread's id; a subagent rollout must still keep its own session.
+      session_id: "root-fixture",
+      root_turn_id: "turn-fixture",
+      response_id: record.responseId,
+      usage: {
+        input_tokens: record.input,
+        cached_input_tokens: record.cached ?? 0,
+        output_tokens: record.output,
+        total_tokens: record.input + record.output,
+      },
+      turn_token_usage: cumulative,
+      thread_token_usage: cumulative,
+    },
+  });
+}
+
 test("cached importer appends grown codex rollouts incrementally with correct cumulative deltas", async () => {
   const fixture = await createFixture();
   try {
@@ -711,6 +743,246 @@ test("cached importer handles rollouts without a trailing newline safely", async
     assert.equal(second.imports[0]?.records[1]?.tokens.input, 150);
     // The first parse consumed an unterminated tail, so incremental resume is off.
     assert.equal(adapter.appendedOutcomes.at(-1), undefined);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer counts a codex response once when a rollout mixes legacy token_count with token_usage_record", async () => {
+  const fixture = await createFixture();
+  try {
+    const rolloutFile = path.join(fixture.sourceRoot, "rollout-2026-05-01T00-00-00-fixture-usage-record.jsonl");
+    await writeFile(
+      rolloutFile,
+      [
+        JSON.stringify({ timestamp: "2026-05-01T00:00:00.000Z", type: "session_meta", payload: { id: "thread-fixture", session_id: "root-fixture" } }),
+        codexTurnContextLine("2026-05-01T00:00:00.000Z", "gpt-test"),
+        // Written before the CLI upgrade: no token_usage_record exists yet, so this history must still count.
+        codexTokenCountLine("2026-05-01T00:01:00.000Z", { input: 100, output: 10 }),
+        codexTokenUsageRecordLine("2026-05-01T00:02:00.000Z", { responseId: "resp-a", input: 60, output: 6 }),
+        codexTokenCountLine("2026-05-01T00:03:00.000Z", { input: 160, output: 16 }),
+        codexTokenUsageRecordLine("2026-05-01T00:04:00.000Z", { responseId: "resp-b", input: 40, cached: 10, output: 4 }),
+        codexTokenCountLine("2026-05-01T00:05:00.000Z", { input: 200, output: 20 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const adapter = new SpyCodexAdapter(fixture.sourceRoot);
+    const importer = new CachedUsageImporter(fixture.cacheRoot);
+    const range = utcRange("2026-05-01", "2026-05-01");
+
+    const loaded = await importer.loadForRange({ sources: [source("codex", fixture.sourceRoot, adapter)], range });
+    const records = loaded.imports[0]?.records ?? [];
+    assert.deepEqual(
+      records.map(({ tokens }) => [tokens.input, tokens.output]),
+      [[100, 10], [60, 6], [30, 4]],
+    );
+    assert.deepEqual(
+      records.map((record) => record.sessionId),
+      ["thread-fixture", "thread-fixture", "thread-fixture"],
+    );
+    assert.deepEqual(loaded.imports[0]?.warnings, []);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer keeps ignoring codex token_count after a restart once a rollout switched to token_usage_record", async () => {
+  const fixture = await createFixture();
+  try {
+    const rolloutFile = path.join(fixture.sourceRoot, "rollout-2026-05-01T00-00-00-fixture-response-resume.jsonl");
+    await writeFile(
+      rolloutFile,
+      [
+        codexTokenUsageRecordLine("2026-05-01T00:01:00.000Z", { responseId: "resp-a", input: 50, output: 5 }),
+        codexTokenCountLine("2026-05-01T00:01:30.000Z", { input: 50, output: 5 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const adapter = new SpyCodexAdapter(fixture.sourceRoot);
+    const importer = new CachedUsageImporter(fixture.cacheRoot);
+    const range = utcRange("2026-05-01", "2026-05-01");
+
+    const first = await importer.loadForRange({ sources: [source("codex", fixture.sourceRoot, adapter)], range });
+    assert.deepEqual(
+      first.imports[0]?.records.map((record) => record.tokens.input),
+      [50],
+    );
+
+    await writeFile(
+      rolloutFile,
+      [
+        // resp-b's token_count lands only after the restart below.
+        codexTokenUsageRecordLine("2026-05-01T00:02:00.000Z", { responseId: "resp-b", input: 20, output: 2 }),
+      ].join("\n") + "\n",
+      { flag: "a" },
+    );
+
+    const second = await importer.loadForRange({ sources: [source("codex", fixture.sourceRoot, adapter)], range });
+    assert.deepEqual(
+      second.imports[0]?.records.map((record) => record.tokens.input),
+      [50, 20],
+    );
+    assert.equal(adapter.appendedOutcomes.at(-1), true);
+
+    // Restart: a fresh importer rebuilds the parse state from the persisted
+    // index, so the response mode must survive serialization without
+    // disabling incremental parsing; a lost mode would count the token_count.
+    const restartedAdapter = new SpyCodexAdapter(fixture.sourceRoot);
+    const restartedImporter = new CachedUsageImporter(fixture.cacheRoot);
+    await writeFile(
+      rolloutFile,
+      [
+        codexTokenCountLine("2026-05-01T00:02:30.000Z", { input: 70, output: 7 }),
+        codexTokenUsageRecordLine("2026-05-01T00:03:00.000Z", { responseId: "resp-c", input: 30, output: 3 }),
+        codexTokenUsageRecordLine("2026-05-01T00:03:30.000Z", { responseId: "resp-c", input: 30, output: 3 }),
+        codexTokenCountLine("2026-05-01T00:04:00.000Z", { input: 100, output: 10 }),
+      ].join("\n") + "\n",
+      { flag: "a" },
+    );
+
+    const third = await restartedImporter.loadForRange({ sources: [source("codex", fixture.sourceRoot, restartedAdapter)], range });
+    assert.deepEqual(
+      third.imports[0]?.records.map((record) => record.tokens.input),
+      [50, 20, 30],
+    );
+    assert.equal(restartedAdapter.appendedOutcomes.at(-1), true);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer does not let empty codex usage disable legacy records or consume response ids", async () => {
+  const fixture = await createFixture();
+  try {
+    const rolloutFile = path.join(fixture.sourceRoot, "rollout-2026-05-01T00-00-00-fixture-usage-record-broken.jsonl");
+    await writeFile(
+      rolloutFile,
+      [
+        JSON.stringify({ timestamp: "2026-05-01T00:01:00.000Z", type: "token_usage_record", payload: { response_id: "resp-broken", usage: null } }),
+        codexTokenUsageRecordLine("2026-05-01T00:01:30.000Z", { responseId: "resp-broken", input: 0, output: 0 }),
+        codexTokenCountLine("2026-05-01T00:02:00.000Z", { input: 100, output: 10 }),
+        codexTokenUsageRecordLine("2026-05-01T00:03:00.000Z", { responseId: "resp-broken", input: 50, output: 5 }),
+        codexTokenCountLine("2026-05-01T00:04:00.000Z", { input: 150, output: 15 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const adapter = new SpyCodexAdapter(fixture.sourceRoot);
+    const importer = new CachedUsageImporter(fixture.cacheRoot);
+    const range = utcRange("2026-05-01", "2026-05-01");
+
+    const loaded = await importer.loadForRange({ sources: [source("codex", fixture.sourceRoot, adapter)], range });
+    assert.deepEqual(
+      loaded.imports[0]?.records.map((record) => record.tokens.input),
+      [100, 50],
+    );
+    assert.deepEqual(loaded.imports[0]?.warnings, []);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer counts codex responses without a response id separately", async () => {
+  const fixture = await createFixture();
+  try {
+    const rolloutFile = path.join(fixture.sourceRoot, "rollout-2026-05-01T00-00-00-fixture-usage-record-anonymous.jsonl");
+    await writeFile(
+      rolloutFile,
+      [
+        codexTokenUsageRecordLine("2026-05-01T00:01:00.000Z", { input: 25, output: 7 }),
+        codexTokenUsageRecordLine("2026-05-01T00:02:00.000Z", { input: 25, output: 7 }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const adapter = new SpyCodexAdapter(fixture.sourceRoot);
+    const importer = new CachedUsageImporter(fixture.cacheRoot);
+    const range = utcRange("2026-05-01", "2026-05-01");
+
+    const loaded = await importer.loadForRange({ sources: [source("codex", fixture.sourceRoot, adapter)], range });
+    assert.deepEqual(
+      loaded.imports[0]?.records.map((record) => record.tokens.output),
+      [7, 7],
+    );
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer skips parent codex records that a fork copied into the child rollout", async () => {
+  const fixture = await createFixture();
+  // Synthetic ids, assembled so check:test-data's real-UUID guard stays meaningful.
+  const [parentId, childId] = ["1", "2"].map((suffix) => ["0199a000", "0000", "7000", "8000", suffix.padStart(12, "0")].join("-"));
+  try {
+    // Shape observed from codex-cli 0.179.0 `thread/fork`: the child rollout replays the parent's
+    // session_meta, token_usage_record and token_count with fork-time timestamps.
+    await writeFile(
+      path.join(fixture.sourceRoot, `rollout-2026-05-01T00-00-00-${parentId}.jsonl`),
+      [
+        JSON.stringify({ timestamp: "2026-05-01T00:00:00.000Z", type: "session_meta", payload: { id: parentId } }),
+        codexTokenUsageRecordLine("2026-05-01T00:00:04.000Z", { responseId: "resp-parent", threadId: parentId, input: 60, output: 6 }),
+        codexTokenCountLine("2026-05-01T00:00:05.000Z", { input: 60, output: 6 }),
+      ].join("\n") + "\n",
+    );
+    await writeFile(
+      path.join(fixture.sourceRoot, `rollout-2026-05-01T03-00-00-${childId}.jsonl`),
+      [
+        JSON.stringify({ timestamp: "2026-05-01T03:00:00.000Z", type: "session_meta", payload: { id: childId, forked_from_id: parentId } }),
+        JSON.stringify({ timestamp: "2026-05-01T03:00:00.000Z", type: "session_meta", payload: { id: parentId } }),
+        codexTokenUsageRecordLine("2026-05-01T03:00:00.000Z", { responseId: "resp-parent", threadId: parentId, input: 60, output: 6 }),
+        codexTokenCountLine("2026-05-01T03:00:00.000Z", { input: 60, output: 6 }),
+        codexTokenUsageRecordLine("2026-05-01T03:01:00.000Z", { responseId: "resp-child", threadId: childId, input: 10, output: 1 }),
+      ].join("\n") + "\n",
+    );
+
+    const loaded = await new CachedUsageImporter(fixture.cacheRoot).loadForRange({
+      sources: [source("codex", fixture.sourceRoot, new SpyCodexAdapter(fixture.sourceRoot))],
+      range: utcRange("2026-05-01", "2026-05-01"),
+    });
+
+    assert.deepEqual(
+      loaded.imports[0]?.records.map((record) => `${record.sessionId}:${record.tokens.input}`).sort(),
+      [`${parentId}:60`, `${childId}:10`],
+    );
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer counts a Claude response copied into another session's transcript once", async () => {
+  const fixture = await createFixture();
+  const line = (sessionId: string, messageId: string, inputTokens: number): string =>
+    JSON.stringify({
+      type: "assistant",
+      timestamp: "2026-05-01T01:00:00.000Z",
+      sessionId,
+      requestId: `req-${messageId}`,
+      message: { id: messageId, model: "claude-sonnet-4-6", usage: { input_tokens: inputTokens, output_tokens: 1 } },
+    });
+  const summary = (records: Array<{ sessionId?: string; tokens: { input?: number } }> | undefined) =>
+    records?.map((record) => `${record.sessionId}:${record.tokens.input}`).sort();
+  try {
+    const original = path.join(fixture.sourceRoot, "a.jsonl");
+    await writeFile(original, line("session-a", "msg-1", 100) + "\n");
+    await writeFile(path.join(fixture.sourceRoot, "b.jsonl"), [line("session-b", "msg-1", 100), line("session-b", "msg-2", 5)].join("\n") + "\n");
+    const adapter = new CountingClaudeAdapter(fixture.sourceRoot);
+    const range = utcRange("2026-05-01", "2026-05-01");
+
+    const first = await new CachedUsageImporter(fixture.cacheRoot).loadForRange({ sources: [source(fixture.sourceRoot, adapter)], range });
+    assert.deepEqual(summary(first.imports[0]?.records), ["session-a:100", "session-b:5"]);
+
+    // Reparsing the original moves its records behind the copy in the shard; the survivor must not flip sessions.
+    await writeFile(original, [line("session-a", "msg-1", 100), line("session-a", "msg-3", 7)].join("\n") + "\n");
+    const importer = new CachedUsageImporter(fixture.cacheRoot);
+    const reparsed = await importer.loadForRange({ sources: [source(fixture.sourceRoot, adapter)], range });
+    assert.deepEqual(summary(reparsed.imports[0]?.records), ["session-a:100", "session-a:7", "session-b:5"]);
+
+    // A fresh importer reads only the persisted shards, so the response identity must be cached too.
+    const restarted = await new CachedUsageImporter(fixture.cacheRoot).loadForRange({ sources: [source(fixture.sourceRoot, adapter)], range });
+    assert.equal(restarted.cache.status, "warm");
+    assert.deepEqual(summary(restarted.imports[0]?.records), ["session-a:100", "session-a:7", "session-b:5"]);
   } finally {
     await fixture.dispose();
   }

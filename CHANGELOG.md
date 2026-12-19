@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## Pending release
+
+### Fixed
+
+- 修正 Claude Code 同一回應重複計入：拆成多行的內容區塊、串流快照，以及被複製到其他 session 記錄檔的回應，依 `message.id` 與 `requestId` 只算一次，保留 token 總數最大的那筆，避免用量與成本高估（#10）。
+- 修正 Codex `token_usage_record` 與 `token_count` 重複計入：保留新格式出現前的舊格式歷史，之後只採用單次回應用量；`codex fork` 複製到新記錄檔的父對話用量不再重算，子代理記錄檔的 `token_usage_record` 仍歸在自己的 session（#10）。
+- 解析器版本更新為 `local-json-v7-dedupe-key`，升級後自動從原始記錄檔重建快取，不需手動刪除先前高估的結果。
+
 ## 0.1.9 - 2026-09-07
 
 ### Fixed

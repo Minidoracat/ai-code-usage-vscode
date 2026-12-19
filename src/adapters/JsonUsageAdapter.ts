@@ -10,11 +10,12 @@ import type {
   UsageProvider,
   UsageRecord,
 } from "../domain/types";
+import { dedupeRecords } from "../domain/dedupe";
 import { streamJsonlLines } from "./jsonlStream";
 
 // Bump whenever parsing or diagnostic semantics change so stale caches (and
 // their persisted warnings) invalidate automatically on upgrade.
-export const jsonUsageParserVersion = "local-json-v6-grok";
+export const jsonUsageParserVersion = "local-json-v7-dedupe-key";
 const maxDirectoryDepth = 6;
 const maxFilesPerSource = 10_000;
 const directoryReadConcurrency = 8;
@@ -69,6 +70,7 @@ export abstract class JsonUsageAdapter implements UsageAdapter {
     for (const file of listed.files) {
       await this.readFile(file.filePath, result, readAt);
     }
+    dedupeRecords(result.records);
 
     return result;
   }
