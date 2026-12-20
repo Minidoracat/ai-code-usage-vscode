@@ -28,7 +28,9 @@ export class SourceDetectionService {
       if (detected.some((source) => source.provider === candidate.provider)) {
         continue;
       }
-      const files = await countUsageFiles(candidate.sourcePath, 0, usageFileNameFilter(candidate.provider));
+      const accept = usageFileNameFilter(candidate.provider);
+      const archived = candidate.provider === "codex" ? codexArchivedSessionsPath(candidate.sourcePath) : undefined;
+      const files = (await countUsageFiles(candidate.sourcePath, 0, accept)) + (archived ? await countUsageFiles(archived, 0, accept) : 0);
       if (files > 0) {
         detected.push({ ...candidate, files });
       }
@@ -80,6 +82,15 @@ export function usageSourceCandidates(
   ];
   const seen = new Set<string>();
   return candidates.filter((candidate) => !seen.has(candidate.sourcePath) && seen.add(candidate.sourcePath));
+}
+
+/**
+ * Codex archives a chat by renaming its rollout from `sessions/` into the
+ * sibling `archived_sessions/`, and unarchives it back. Matched without case
+ * because Windows and macOS paths resolve regardless of it.
+ */
+export function codexArchivedSessionsPath(sessionsPath: string): string | undefined {
+  return path.basename(sessionsPath).toLowerCase() === "sessions" ? path.join(path.dirname(sessionsPath), "archived_sessions") : undefined;
 }
 
 export function isNativeUsagePath(value: string | undefined, platform = process.platform): boolean {

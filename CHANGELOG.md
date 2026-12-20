@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
 - 修正 Codex `token_usage_record` 與 `token_count` 重複計入：保留新格式出現前的舊格式歷史，之後只採用單次回應用量；`codex fork` 複製到新記錄檔的父對話用量不再重算，子代理記錄檔的 `token_usage_record` 仍歸在自己的 session（#10）。
 - 修正 Codex 壓縮成 `.jsonl.zst` 的對話紀錄讀不到、歷史用量從面板消失：Codex 開啟本機對話紀錄壓縮（`features.local_thread_store_compression`，Codex 擴充套件設定裡也有開關）後，會壓縮超過一週沒有更新的紀錄。同一份紀錄壓縮前後只算一次；讀壓縮檔需要 VS Code 1.101 以上，較舊的編輯器會保留壓縮前已匯入的用量，其餘壓縮檔在問題清單顯示 `file_unreadable`（#15）。
 - 修正 Codex 的快取寫入被當成一般輸入計價：Codex 紀錄的 `cache_write_input_tokens` 改計入「快取建立」，不再算在輸入裡。GPT-5.6 以後照官方 30 分鐘寫入價（輸入價的 1.25 倍）計算，成本會上升；更早的模型沒有寫入費，照輸入價計算。面板上 Codex 的輸入會變少、快取建立會變多，總 token 數不變。Codex 不記錄快取保存時間，12 小時寫入（輸入價的 2.5 倍）會低估；沒有這個欄位的舊版 Codex 紀錄，快取寫入仍算在輸入裡（#16）。
+- 修正 Codex 封存的對話用量從面板消失：Codex 封存對話時會把紀錄從 `sessions` 搬到旁邊的 `archived_sessions`。Codex 路徑是名為 `sessions` 的資料夾時，一併讀取 `archived_sessions`；封存或取消封存都不會重複計入。所有對話都封存時，自動偵測仍找得到 Codex（#24）。
 - 修正自訂時段的時間輸入框空白時顯示字面的 `\u2014`，改為顯示「—」。
 - 解析器版本更新為 `local-json-v8-codex-cache-write`，升級後自動從原始記錄檔重建快取，不需手動刪除先前算錯的結果。
 

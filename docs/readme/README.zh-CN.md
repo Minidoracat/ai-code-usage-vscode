@@ -70,6 +70,8 @@
 
 Codex 开启本地对话记录压缩后（`config.toml` 的 `features.local_thread_store_compression`，或 Codex 扩展设置里的「压缩本地保存的聊天历史记录」），会把超过一周没有更新的 session 压缩成 `.jsonl.zst`。读取压缩文件需要 VS Code 1.101 或更高版本；较旧的编辑器会保留压缩前已导入的用量，其余压缩文件列为无法读取。
 
+Codex 路径是名为 `sessions` 的文件夹时，也会读取旁边的 `archived_sessions` 文件夹。Codex 会把归档的对话移到这里，所以归档或取消归档对话后，用量都会保留。自动检测来源时也会计入已归档的对话。
+
 在 Remote SSH 或 WSL 窗口中，extension 会在 remote extension host 中运行，并读取 remote 或 WSL 的 home directory。如果你在 remote 环境工作，但想查看 Windows host 的使用量，请配置 extension host 可读取的路径。
 
 ## 成本估算

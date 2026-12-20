@@ -72,6 +72,8 @@ On native Windows VS Code, `~` resolves to the current Windows user home, such a
 
 Codex can compress sessions that have not been updated for a week to `.jsonl.zst` (`features.local_thread_store_compression` in its `config.toml`, shown as "Compress local chat history" in the Codex extension settings). Reading them needs VS Code 1.101 or later; older editors keep usage imported before compression and list the remaining compressed files as unreadable.
 
+When the Codex path is a folder named `sessions`, the extension also reads the sibling `archived_sessions` folder, where Codex moves archived chats, so archiving or unarchiving a chat keeps its usage. Source detection counts archived chats too.
+
 In Remote SSH or WSL windows, the extension runs in the remote extension host and reads the remote or WSL home directory. To inspect usage from the Windows host while working remotely, configure a path that is readable from that extension host.
 
 ## Cost Estimates
