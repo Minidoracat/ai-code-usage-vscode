@@ -76,9 +76,12 @@ export class PricingService {
       tokens.cacheRead = (tokens.cacheRead ?? 0) + tokens.cachedInput;
       delete tokens.cachedInput;
     }
-    const rates =
-      rule.longContext && (tokens.input ?? 0) + (tokens.cachedInput ?? 0) > rule.longContext.appliesAboveInputTokens
+    const rates = rule.longContext
+      ? promptTokens(tokens) > rule.longContext.appliesAboveInputTokens
         ? rule.longContext.rates
+        : rule.rates
+      : rule.offPeak && isOffPeak(rule.offPeak, pricingInstant(record))
+        ? rule.offPeak.rates
         : rule.rates;
     const amount = Object.entries(tokens).reduce((total, [category, count]) => {
       if (typeof count !== "number") {
@@ -206,7 +209,7 @@ export function validatePricingMetadata(catalog: PricingCatalog): { ok: true } |
     if (rule.effectiveFrom && rule.effectiveTo && new Date(rule.effectiveFrom).getTime() >= new Date(rule.effectiveTo).getTime()) {
       return { ok: false, reason: "missing_pricing_metadata" };
     }
-    if (!validLongContext(rule)) {
+    if (!validLongContext(rule) || !validOffPeak(rule)) {
       return { ok: false, reason: "missing_pricing_metadata" };
     }
   }
@@ -214,8 +217,36 @@ export function validatePricingMetadata(catalog: PricingCatalog): { ok: true } |
   return { ok: true };
 }
 
+/** Long-context tiers count the whole prompt, cache reads and writes included. */
+function promptTokens(tokens: UsageRecord["tokens"]): number {
+  return (
+    (tokens.input ?? 0) +
+    (tokens.cachedInput ?? 0) +
+    (tokens.cacheRead ?? 0) +
+    (tokens.cacheWrite5m ?? 0) +
+    (tokens.cacheWrite1h ?? 0)
+  );
+}
+
+// shortcut: weekday and hour are read in UTC and public holidays are not modelled (DeepSeek bills
+// Chinese public holidays off-peak; they are priced at peak here). Store an IANA zone and a holiday
+// list once a provider's peak window crosses UTC midnight or holidays matter.
+function isOffPeak(offPeak: NonNullable<PricingRule["offPeak"]>, at: Date | undefined): boolean {
+  if (!at) {
+    return false;
+  }
+  const day = at.getUTCDay();
+  if (offPeak.peakWeekdaysOnly && (day === 0 || day === 6)) {
+    return true;
+  }
+  const hour = at.getUTCHours();
+  return !offPeak.peakHoursUtc.some(([start, end]) => hour >= start && hour < end);
+}
+
 function pricingInstant(record: UsageRecord): Date | undefined {
-  for (const timestamp of [record.startedAt, record.observedAt, record.endedAt]) {
+  // Parsers fill observedAt with the read time when a record has no timestamp; that is not when the usage happened.
+  const observedAt = record.observedAt === record.source.readAt ? undefined : record.observedAt;
+  for (const timestamp of [record.startedAt, observedAt, record.endedAt]) {
     if (!timestamp) {
       continue;
     }
@@ -255,20 +286,55 @@ function validLongContext(rule: PricingRule): boolean {
     return false;
   }
   const threshold = longContext["appliesAboveInputTokens"];
-  const rates = longContext["rates"];
-  if (typeof threshold !== "number" || !Number.isSafeInteger(threshold) || threshold <= 0 || !isRecord(rates)) {
+  if (typeof threshold !== "number" || !Number.isSafeInteger(threshold) || threshold <= 0) {
+    return false;
+  }
+  return validTierRates(rule.rates, longContext["rates"]);
+}
+
+function validOffPeak(rule: PricingRule): boolean {
+  const offPeak: unknown = rule.offPeak;
+  if (offPeak === undefined) {
+    return true;
+  }
+  if (!isRecord(offPeak) || rule.longContext !== undefined || typeof offPeak["peakWeekdaysOnly"] !== "boolean") {
+    return false;
+  }
+  const hours = offPeak["peakHoursUtc"];
+  if (!Array.isArray(hours) || hours.length === 0) {
+    return false;
+  }
+  let previousEnd = -1;
+  for (const range of hours as unknown[]) {
+    if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isInteger)) {
+      return false;
+    }
+    const [start, end] = range as [number, number];
+    if (start <= previousEnd || start < 0 || end <= start || end > 24) {
+      return false;
+    }
+    previousEnd = end;
+  }
+  const rates = offPeak["rates"];
+  if (!validTierRates(rule.rates, rates)) {
+    return false;
+  }
+  // Off-peak must not cost more than the list price; catches swapped columns.
+  return Object.entries(rates as Record<string, number>).every(([key, rate]) => rate <= (rule.rates as Record<string, number>)[key]!);
+}
+
+/** A tier's rates must be non-empty finite nonnegative numbers over exactly the base rate keys. */
+function validTierRates(base: unknown, rates: unknown): boolean {
+  if (!isRecord(base) || !isRecord(rates)) {
     return false;
   }
   const entries = Object.entries(rates);
   if (entries.length === 0 || entries.some(([, rate]) => typeof rate !== "number" || !Number.isFinite(rate) || rate < 0)) {
     return false;
   }
-  if (!isRecord(rule.rates)) {
-    return false;
-  }
-  const baseKeys = Object.keys(rule.rates).sort();
-  const longKeys = Object.keys(rates).sort();
-  return baseKeys.length === longKeys.length && baseKeys.every((key, index) => key === longKeys[index]);
+  const baseKeys = Object.keys(base).sort();
+  const tierKeys = Object.keys(rates).sort();
+  return baseKeys.length === tierKeys.length && baseKeys.every((key, index) => key === tierKeys[index]);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

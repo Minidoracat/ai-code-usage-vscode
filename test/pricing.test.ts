@@ -7,6 +7,8 @@ import { test } from "node:test";
 import type { PricingCatalog, PricingRule, UsageRecord } from "../src/domain/types";
 import { PricingService, validatePricingMetadata } from "../src/services/PricingService";
 
+const inPromo = "2026-10-01T00:00:00.000Z";
+
 test("pricing calculates known Codex model with cached input", async () => {
   const pricing = new PricingService(await catalog());
   const estimate = pricing.estimate(record("codex", "gpt-5.5", { input: 1_000_000, cachedInput: 1_000_000, output: 1_000_000 }));
@@ -154,9 +156,10 @@ test("current catalog prices GPT-5.6 canonical ids and alias", async () => {
     ["gpt-5.6-luna", 0.02, 2.24],
     ["gpt-5.6", 0.4, 38.8],
   ] as const) {
-    const base = pricing.estimate(record("codex", model, { input: 100_000 }));
+    // Inside Sol's Aug 21 – Nov 30 promotion and after Terra/Luna's Jul 30 cut.
+    const base = pricing.estimate(record("codex", model, { input: 100_000 }, inPromo));
     const long = pricing.estimate(
-      record("codex", model, { input: 1_000_000, cachedInput: 1_000_000, output: 1_000_000 }),
+      record("codex", model, { input: 1_000_000, cachedInput: 1_000_000, output: 1_000_000 }, inPromo),
     );
     assert.equal(base.available, true, model);
     assert.equal(long.available, true, model);
@@ -169,9 +172,9 @@ test("current catalog prices GPT-5.6 canonical ids and alias", async () => {
 
 test("GPT-5.6 long-context pricing starts strictly above 272000 prompt tokens", async () => {
   const pricing = new PricingService(await srcCatalog());
-  const below = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 271_999 }));
-  const boundary = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 272_000 }));
-  const above = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 272_001 }));
+  const below = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 271_999 }, inPromo));
+  const boundary = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 272_000 }, inPromo));
+  const above = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 272_001 }, inPromo));
 
   assert.equal(below.available, true);
   assert.equal(boundary.available, true);
@@ -186,9 +189,9 @@ test("GPT-5.6 long-context pricing starts strictly above 272000 prompt tokens", 
 test("GPT-5.6 tier includes cached input and applies long output rates to the whole record", async () => {
   const pricing = new PricingService(await srcCatalog());
   const cachedCrossing = pricing.estimate(
-    record("codex", "gpt-5.6-sol", { input: 100_000, cachedInput: 172_001 }),
+    record("codex", "gpt-5.6-sol", { input: 100_000, cachedInput: 172_001 }, inPromo),
   );
-  const longOutput = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 272_001, output: 1_000_000 }));
+  const longOutput = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 272_001, output: 1_000_000 }, inPromo));
 
   assert.equal(cachedCrossing.available, true);
   assert.equal(longOutput.available, true);
@@ -313,10 +316,8 @@ test("pricing timestamp selection skips malformed startedAt and falls back to ob
       },
     ],
   });
-  const malformedStartedAt = {
-    ...record("codex", "gpt-5.5", { input: 1_000_000, output: 1_000_000 }, "2026-05-02T00:00:00.000Z"),
-    startedAt: "not-a-date",
-  };
+  const dated = record("codex", "gpt-5.5", { input: 1_000_000, output: 1_000_000 }, "2026-05-02T00:00:00.000Z");
+  const malformedStartedAt = { ...dated, startedAt: "not-a-date", source: { ...dated.source, readAt: "2026-12-01T00:00:00.000Z" } };
   const estimate = pricing.estimate(malformedStartedAt);
 
   assert.equal(estimate.available, true);
@@ -370,6 +371,174 @@ test("pricing CLI accepts optional catalogs and rejects the same invalid long-co
       }
       await writeFile(catalogPath, contents, "utf8");
 
+      const invalid = runPricingCheck(catalogPath);
+      assert.notEqual(invalid.status, 0, name);
+      assert.ok(invalid.stderr.includes(diagnostic), `${name}: ${invalid.stderr}`);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("GPT-5.6 Sol, Terra and Luna price each record by the window it falls in", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  for (const [model, timestamp, amount] of [
+    ["gpt-5.6-sol", "2026-08-20T23:59:59.000Z", 0.5],
+    ["gpt-5.6-sol", "2026-08-21T00:00:00.000Z", 0.4],
+    ["gpt-5.6-sol", "2026-11-30T23:59:59.000Z", 0.4],
+    ["gpt-5.6-sol", "2026-12-01T00:00:00.000Z", 0.5],
+    ["gpt-5.6-terra", "2026-07-29T12:00:00.000Z", 0.25],
+    ["gpt-5.6-terra", "2026-07-30T00:00:00.000Z", 0.2],
+    ["gpt-5.6-luna", "2026-07-29T12:00:00.000Z", 0.1],
+    ["gpt-5.6-luna", "2026-07-30T00:00:00.000Z", 0.02],
+  ] as const) {
+    const estimate = pricing.estimate(record("codex", model, { input: 100_000 }, timestamp));
+    assert.equal(estimate.available && estimate.cost.amount, amount, `${model} ${timestamp}`);
+  }
+});
+
+test("DeepSeek prices each record at the peak or off-peak rate of its window", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  for (const [model, timestamp, amount] of [
+    ["deepseek-flash", "2026-08-03T02:00:00.000Z", 0.14], // before peak/off-peak pricing
+    ["deepseek-flash", "2026-08-22T02:00:00.000Z", 0.44], // Saturday, but the August window has peak hours every day
+    ["deepseek-flash", "2026-08-23T07:00:00.000Z", 0.44], // Sunday, second peak range, August window
+    ["deepseek-flash", "2026-08-24T05:00:00.000Z", 0.22], // Monday, between the two peak ranges
+    ["deepseek-flash", "2026-09-14T01:00:00.000Z", 0.3], // Monday, peak range start is inclusive
+    ["deepseek-flash", "2026-09-14T04:00:00.000Z", 0.15], // Monday, peak range end is exclusive
+    ["deepseek-flash", "2026-09-14T09:00:00.000Z", 0.3], // Monday, second peak range
+    ["deepseek-flash", "2026-09-14T10:00:00.000Z", 0.15], // Monday, second peak range end is exclusive
+    ["deepseek-flash", "2026-09-12T02:00:00.000Z", 0.15], // Saturday, weekdays-only peak from Sep 10
+    ["deepseek-flash", "2026-09-13T02:00:00.000Z", 0.15], // Sunday, weekdays-only peak from Sep 10
+    // Pro keeps its August price after Sep 10 (pricing page), not the Flash price news260910 mentions.
+    ["deepseek-v4-pro", "2026-12-15T02:00:00.000Z", 1.32],
+    ["deepseek-v4-pro", "2026-12-19T02:00:00.000Z", 0.66],
+  ] as const) {
+    for (const provider of ["claude", "pi"] as const) {
+      const estimate = pricing.estimate(record(provider, model, { input: 1_000_000 }, timestamp));
+      assert.equal(estimate.available && estimate.cost.amount, amount, `${provider} ${model} ${timestamp}`);
+    }
+  }
+  const undated = { ...record("claude", "deepseek-v4-flash", { input: 1_000_000 }, "not-a-date"), observedAt: "not-a-date" };
+  const fallback = pricing.estimate(undated);
+  assert.equal(fallback.available && fallback.cost.amount, 0.3, "no usable timestamp: latest window at peak");
+  // What the JSON parsers emit for a record without a timestamp: observedAt is the read time (a Saturday here).
+  const readTimeOnly = { ...record("claude", "deepseek-v4-flash", { input: 1_000_000 }, "2026-12-19T02:00:00.000Z"), startedAt: undefined };
+  const readTime = pricing.estimate(readTimeOnly);
+  assert.equal(readTime.available && readTime.cost.amount, 0.3, "read time is not a usage time: peak");
+});
+
+test("Claude Haiku 5.5 tiers on the whole prompt, cache reads and writes included", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  const base = pricing.estimate(record("claude", "claude-haiku-5-5", { input: 50_000, cacheRead: 50_000 }));
+  const long = pricing.estimate(record("claude", "claude-haiku-5-5", { input: 50_000, cacheRead: 50_000, cacheWrite1h: 1 }));
+
+  assert.equal(base.available && base.cost.amount, 0.0055); // 50K*0.10 + 50K*0.01
+  assert.equal(long.available && long.cost.amount, 0.027501); // 50K*0.50 + 50K*0.05 + 1*1
+});
+
+test("current catalog prices the December 2026 model additions", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  for (const [provider, model, tokens, amount] of [
+    ["claude", "claude-opus-5-5", { input: 1_000_000, cacheRead: 1_000_000 }, 4.2],
+    ["claude", "claude-fable-5.2[1m]", { output: 1_000_000 }, 40],
+    ["claude", "claude-sonnet-5-5", { cacheRead: 1_000_000 }, 0.1],
+    ["codex", "gpt-6.3-astra", { input: 100_000 }, 0.8],
+    ["codex", "gpt-6.2-sol", { input: 100_000, cachedInput: 100_000 }, 0.21],
+    ["pi", "gpt-6-luna", { output: 1_000_000 }, 0.5],
+    ["grok", "grok-4.7", { input: 100_000 }, 0.2],
+  ] as const) {
+    const estimate = pricing.estimate(record(provider, model, tokens));
+    assert.equal(estimate.available && estimate.cost.amount, amount, model);
+  }
+});
+
+function validOffPeak(): PricingRule["offPeak"] {
+  return { peakHoursUtc: [[1, 4], [6, 10]], peakWeekdaysOnly: true, rates: { input: 2.5, cachedInput: 0.25, output: 15 } };
+}
+
+const invalidOffPeakCases: Array<{ name: string; offPeak: unknown; longContext?: unknown; rates?: unknown; diagnostic: string }> = [
+  { name: "no peak hours", offPeak: { ...validOffPeak(), peakHoursUtc: [] }, diagnostic: "offPeak.peakHoursUtc" },
+  { name: "adjacent ranges", offPeak: { ...validOffPeak(), peakHoursUtc: [[1, 4], [4, 10]] }, diagnostic: "offPeak.peakHoursUtc" },
+  { name: "descending ranges", offPeak: { ...validOffPeak(), peakHoursUtc: [[6, 10], [1, 4]] }, diagnostic: "offPeak.peakHoursUtc" },
+  { name: "past midnight", offPeak: { ...validOffPeak(), peakHoursUtc: [[20, 25]] }, diagnostic: "offPeak.peakHoursUtc" },
+  { name: "fractional hour", offPeak: { ...validOffPeak(), peakHoursUtc: [[1.5, 4]] }, diagnostic: "offPeak.peakHoursUtc" },
+  { name: "weekday flag missing", offPeak: { ...validOffPeak(), peakWeekdaysOnly: "yes" }, diagnostic: "offPeak.peakWeekdaysOnly" },
+  {
+    name: "rate keys differ",
+    offPeak: { ...validOffPeak(), rates: { input: 2.5, output: 15 } },
+    diagnostic: "offPeak.rates keys must match base rates",
+  },
+  {
+    name: "off-peak above peak",
+    offPeak: { ...validOffPeak(), rates: { input: 6, cachedInput: 0.25, output: 15 } },
+    diagnostic: "offPeak.rates.input must not exceed the peak rate",
+  },
+  {
+    name: "non-numeric peak rate",
+    offPeak: validOffPeak(),
+    rates: { input: "oops", cachedInput: 0.5, output: 30 },
+    diagnostic: "offPeak.rates.input must not exceed the peak rate",
+  },
+  {
+    name: "combined with long context",
+    offPeak: validOffPeak(),
+    longContext: { appliesAboveInputTokens: 272_000, rates: { input: 10, cachedInput: 1, output: 45 } },
+    diagnostic: "offPeak cannot be combined with longContext",
+  },
+];
+
+function pricingCatalogWithOffPeak(offPeak: unknown, longContext?: unknown, rates?: unknown): PricingCatalog {
+  const catalog = pricingCatalogWithLongContext(longContext);
+  const rule = catalog.rules[0]!;
+  catalog.rules[0] = { ...rule, rates: (rates ?? rule.rates) as PricingRule["rates"], offPeak: offPeak as PricingRule["offPeak"] };
+  return catalog;
+}
+
+test("pricing CLI reports alias conflicts and missing aliases as diagnostics", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ai-code-usage-aliases-"));
+  try {
+    const conflict = pricingCatalogWithLongContext(undefined);
+    conflict.rules.push({ ...conflict.rules[0]!, model: "gpt-other", modelAliases: ["GPT-Test"] });
+    const missing = pricingCatalogWithLongContext(undefined);
+    delete (missing.rules[0] as Partial<PricingRule>).modelAliases;
+    // Two dated windows: the window check also reads modelAliases.
+    const notArray = pricingCatalogWithLongContext(undefined);
+    const first = { ...notArray.rules[0]!, modelAliases: { gpt: true } as unknown as string[] };
+    notArray.rules = [
+      { ...first, effectiveTo: "2026-09-01T00:00:00.000Z" },
+      { ...first, effectiveFrom: "2026-09-01T00:00:00.000Z" },
+    ];
+    for (const [name, catalog, diagnostic] of [
+      ["alias conflict", conflict, "codex:gpt-test is claimed by both gpt-test and gpt-other"],
+      ["missing aliases", missing, "missing modelAliases"],
+      ["aliases not an array", notArray, "modelAliases must be an array of strings"],
+    ] as const) {
+      const catalogPath = join(directory, `${name.replace(" ", "-")}.json`);
+      await writeFile(catalogPath, JSON.stringify(catalog), "utf8");
+      const result = runPricingCheck(catalogPath);
+      assert.notEqual(result.status, 0, name);
+      assert.ok(result.stderr.includes(diagnostic) && !result.stderr.includes("TypeError"), `${name}: ${result.stderr}`);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("runtime and CLI pricing checks accept a valid off-peak tier and reject the same invalid matrix", async () => {
+  assert.deepEqual(validatePricingMetadata(pricingCatalogWithOffPeak(validOffPeak())), { ok: true });
+  const directory = await mkdtemp(join(tmpdir(), "ai-code-usage-offpeak-"));
+  try {
+    const validPath = join(directory, "valid.json");
+    await writeFile(validPath, JSON.stringify(pricingCatalogWithOffPeak(validOffPeak())), "utf8");
+    const valid = runPricingCheck(validPath);
+    assert.equal(valid.status, 0, valid.stderr);
+
+    for (const [index, { name, offPeak, longContext, rates, diagnostic }] of invalidOffPeakCases.entries()) {
+      const catalog = pricingCatalogWithOffPeak(offPeak, longContext, rates);
+      assert.deepEqual(validatePricingMetadata(catalog), { ok: false, reason: "missing_pricing_metadata" }, name);
+      const catalogPath = join(directory, `invalid-${index}.json`);
+      await writeFile(catalogPath, JSON.stringify(catalog), "utf8");
       const invalid = runPricingCheck(catalogPath);
       assert.notEqual(invalid.status, 0, name);
       assert.ok(invalid.stderr.includes(diagnostic), `${name}: ${invalid.stderr}`);
@@ -495,7 +664,7 @@ test("pi records without a pi-specific rule price with the model's native vendor
 
   // pi transcripts report cache reads as `cacheRead`; a Codex rule prices them as
   // `cachedInput` and counts them toward the long-context threshold.
-  const cached = pricing.estimate(record("pi", "gpt-5.6-sol", { input: 100_000, cacheRead: 200_000 }));
+  const cached = pricing.estimate(record("pi", "gpt-5.6-sol", { input: 100_000, cacheRead: 200_000 }, inPromo));
   assert.equal(cached.available && cached.cost.amount, 0.96); // 300K > 272K: 100K*8 + 200K*0.8
 });
 
@@ -512,7 +681,7 @@ test("current catalog prices GPT-6 Astra and Claude Fable/Mythos 5.1", async () 
 
 test("pi fallback honours dated vendor rules per record, regardless of import order", async () => {
   const base = await srcCatalog();
-  const sol = base.rules.find((rule) => rule.model === "gpt-5.6-sol")!;
+  const sol = base.rules.find((rule) => rule.model === "gpt-5.5")!;
   const dated: PricingCatalog = {
     ...base,
     rules: [
