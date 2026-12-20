@@ -48,6 +48,7 @@ type PendingCodexRecord = Omit<UsageRecord, "model"> & {
 type CodexTokenCounts = {
   input?: number;
   cachedInput?: number;
+  cacheWrite?: number;
   output?: number;
 };
 
@@ -380,7 +381,7 @@ function validOptionalCounts(value: unknown): boolean {
   if (typeof value !== "object" || value === null) {
     return false;
   }
-  return (["input", "cachedInput", "output"] as const).every((key) => {
+  return (["input", "cachedInput", "cacheWrite", "output"] as const).every((key) => {
     const count = (value as Record<string, unknown>)[key];
     return count === undefined || (typeof count === "number" && Number.isFinite(count));
   });
@@ -415,6 +416,7 @@ function countsFromCodexUsage(usage: Record<string, unknown> | undefined): Codex
   }
   const rawInput = numberValue(usage["input_tokens"] ?? usage["inputTokens"] ?? usage["input"]);
   const cachedInput = numberValue(usage["cached_input_tokens"] ?? usage["cachedInputTokens"] ?? usage["cachedInput"] ?? usage["cached_input"]);
+  const cacheWrite = numberValue(usage["cache_write_input_tokens"]);
   const output = numberValue(usage["output_tokens"] ?? usage["outputTokens"] ?? usage["output"]);
   if (rawInput === undefined && cachedInput === undefined && output === undefined) {
     return undefined;
@@ -422,6 +424,7 @@ function countsFromCodexUsage(usage: Record<string, unknown> | undefined): Codex
   return {
     input: rawInput,
     cachedInput,
+    cacheWrite,
     output,
   };
 }
@@ -433,6 +436,7 @@ function deltaCounts(current: CodexTokenCounts, previous: CodexTokenCounts | und
   return {
     input: deltaNumber(current.input, previous.input),
     cachedInput: deltaNumber(current.cachedInput, previous.cachedInput),
+    cacheWrite: deltaNumber(current.cacheWrite, previous.cacheWrite),
     output: deltaNumber(current.output, previous.output),
   };
 }
@@ -447,10 +451,16 @@ function deltaNumber(current: number | undefined, previous: number | undefined):
 function tokensFromCodexCounts(counts: CodexTokenCounts): TokenBreakdown {
   const tokens: TokenBreakdown = {};
   if (counts.input !== undefined) {
-    tokens.input = Math.max(0, counts.input - (counts.cachedInput ?? 0));
+    // Codex's input_tokens includes both cache reads and cache writes.
+    tokens.input = Math.max(0, counts.input - (counts.cachedInput ?? 0) - (counts.cacheWrite ?? 0));
   }
   if (counts.cachedInput !== undefined) {
     tokens.cachedInput = counts.cachedInput;
+  }
+  // shortcut: Codex records one cache-write total with no TTL split, so all of it is booked as the default
+  // 30m write (a 12h write bills 2.5x input, twice the 30m rate); split by TTL once rollouts record it.
+  if (counts.cacheWrite) {
+    tokens.cacheWrite30m = counts.cacheWrite;
   }
   if (counts.output !== undefined) {
     tokens.output = counts.output;

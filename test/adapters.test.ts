@@ -494,6 +494,45 @@ test("Codex adapter imports cumulative token counts as deltas", async () => {
   }
 });
 
+test("Codex adapter splits cache writes out of input", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-codex-cache-write-"));
+  const usage = (input: number, cached: number, output: number, cacheWrite?: number) => ({
+    input_tokens: input,
+    cached_input_tokens: cached,
+    ...(cacheWrite === undefined ? {} : { cache_write_input_tokens: cacheWrite }),
+    output_tokens: output,
+  });
+  const totalLine = (second: number, total: object) =>
+    JSON.stringify({ timestamp: `2026-05-01T00:00:0${second}.000Z`, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: total } } });
+  const responseLine = (second: number, responseId: string, response: object) =>
+    JSON.stringify({ timestamp: `2026-05-01T00:00:0${second}.000Z`, type: "token_usage_record", payload: { response_id: responseId, usage: response } });
+  try {
+    await writeFile(path.join(dir, "rollout-responses.jsonl"), [responseLine(1, "resp-a", usage(100, 40, 10, 60)), responseLine(2, "resp-b", usage(50, 20, 5, 0))].join("\n"));
+    await writeFile(path.join(dir, "rollout-totals.jsonl"), [totalLine(1, usage(100, 40, 10, 50)), totalLine(2, usage(250, 120, 25, 90))].join("\n"));
+    // Codex upgraded mid-file: the field first appears in a later cumulative total.
+    await writeFile(path.join(dir, "rollout-upgrade.jsonl"), [totalLine(1, usage(100, 40, 10)), totalLine(2, usage(200, 90, 20, 30))].join("\n"));
+
+    const result = await new CodexUsageAdapter(dir).importUsage();
+    const tokensOf = (sessionId: string) => result.records.filter((record) => record.sessionId === sessionId).map((record) => record.tokens);
+
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(tokensOf("rollout-responses"), [
+      { input: 0, cachedInput: 40, cacheWrite30m: 60, output: 10 },
+      { input: 30, cachedInput: 20, output: 5 },
+    ]);
+    assert.deepEqual(tokensOf("rollout-totals"), [
+      { input: 10, cachedInput: 40, cacheWrite30m: 50, output: 10 },
+      { input: 30, cachedInput: 80, cacheWrite30m: 40, output: 15 },
+    ]);
+    assert.deepEqual(tokensOf("rollout-upgrade"), [
+      { input: 60, cachedInput: 40, output: 10 },
+      { input: 20, cachedInput: 50, cacheWrite30m: 30, output: 10 },
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("Codex adapter backfills token usage model from a later single-model turn context", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-codex-model-backfill-"));
   try {

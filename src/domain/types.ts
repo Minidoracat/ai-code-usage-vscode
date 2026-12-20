@@ -11,6 +11,7 @@ export type TokenCategory =
   | "cacheRead"
   | "cacheWrite5m"
   | "cacheWrite1h"
+  | "cacheWrite30m"
   | "unknown";
 
 export type TokenBreakdown = Partial<Record<TokenCategory, number>>;

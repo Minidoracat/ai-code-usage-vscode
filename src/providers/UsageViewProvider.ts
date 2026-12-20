@@ -942,7 +942,7 @@ function outputTokens(tokens: TokenBreakdown): number {
 }
 
 function cacheCreateTokens(tokens: TokenBreakdown): number {
-  return (tokens.cacheWrite5m ?? 0) + (tokens.cacheWrite1h ?? 0);
+  return (tokens.cacheWrite5m ?? 0) + (tokens.cacheWrite1h ?? 0) + (tokens.cacheWrite30m ?? 0);
 }
 
 function cacheReadTokens(tokens: TokenBreakdown): number {

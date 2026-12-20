@@ -24,14 +24,16 @@
       "rates": {
         "input": 8,
         "cachedInput": 0.4,
-        "output": 40
+        "output": 40,
+        "cacheWrite30m": 10
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 16,
           "cachedInput": 0.8,
-          "output": 60
+          "output": 60,
+          "cacheWrite30m": 20
         }
       }
     },
@@ -46,14 +48,16 @@
       "rates": {
         "input": 8,
         "cachedInput": 0.4,
-        "output": 40
+        "output": 40,
+        "cacheWrite30m": 10
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 16,
           "cachedInput": 0.8,
-          "output": 60
+          "output": 60,
+          "cacheWrite30m": 20
         }
       }
     },
@@ -68,14 +72,16 @@
       "rates": {
         "input": 2,
         "cachedInput": 0.1,
-        "output": 10
+        "output": 10,
+        "cacheWrite30m": 2.5
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 4,
           "cachedInput": 0.2,
-          "output": 15
+          "output": 15,
+          "cacheWrite30m": 5
         }
       }
     },
@@ -90,14 +96,16 @@
       "rates": {
         "input": 2,
         "cachedInput": 0.1,
-        "output": 10
+        "output": 10,
+        "cacheWrite30m": 2.5
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 4,
           "cachedInput": 0.2,
-          "output": 15
+          "output": 15,
+          "cacheWrite30m": 5
         }
       }
     },
@@ -112,14 +120,16 @@
       "rates": {
         "input": 1,
         "cachedInput": 0.05,
-        "output": 5
+        "output": 5,
+        "cacheWrite30m": 1.25
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 2,
           "cachedInput": 0.1,
-          "output": 7.5
+          "output": 7.5,
+          "cacheWrite30m": 2.5
         }
       }
     },
@@ -136,14 +146,16 @@
       "rates": {
         "input": 10,
         "cachedInput": 1,
-        "output": 50
+        "output": 50,
+        "cacheWrite30m": 12.5
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 20,
           "cachedInput": 2,
-          "output": 75
+          "output": 75,
+          "cacheWrite30m": 25
         }
       }
     },
@@ -158,14 +170,16 @@
       "rates": {
         "input": 2,
         "cachedInput": 0.2,
-        "output": 10
+        "output": 10,
+        "cacheWrite30m": 2.5
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 4,
           "cachedInput": 0.4,
-          "output": 15
+          "output": 15,
+          "cacheWrite30m": 5
         }
       }
     },
@@ -180,14 +194,16 @@
       "rates": {
         "input": 0.1,
         "cachedInput": 0.01,
-        "output": 0.5
+        "output": 0.5,
+        "cacheWrite30m": 0.125
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 0.2,
           "cachedInput": 0.02,
-          "output": 0.75
+          "output": 0.75,
+          "cacheWrite30m": 0.25
         }
       }
     },
@@ -205,14 +221,16 @@
       "rates": {
         "input": 5,
         "cachedInput": 0.5,
-        "output": 30
+        "output": 30,
+        "cacheWrite30m": 6.25
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 10,
           "cachedInput": 1,
-          "output": 45
+          "output": 45,
+          "cacheWrite30m": 12.5
         }
       }
     },
@@ -231,14 +249,16 @@
       "rates": {
         "input": 4,
         "cachedInput": 0.4,
-        "output": 20
+        "output": 20,
+        "cacheWrite30m": 5
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 8,
           "cachedInput": 0.8,
-          "output": 30
+          "output": 30,
+          "cacheWrite30m": 10
         }
       }
     },
@@ -256,14 +276,16 @@
       "rates": {
         "input": 5,
         "cachedInput": 0.5,
-        "output": 30
+        "output": 30,
+        "cacheWrite30m": 6.25
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 10,
           "cachedInput": 1,
-          "output": 45
+          "output": 45,
+          "cacheWrite30m": 12.5
         }
       }
     },
@@ -279,14 +301,16 @@
       "rates": {
         "input": 2.5,
         "cachedInput": 0.25,
-        "output": 15
+        "output": 15,
+        "cacheWrite30m": 3.125
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 5,
           "cachedInput": 0.5,
-          "output": 22.5
+          "output": 22.5,
+          "cacheWrite30m": 6.25
         }
       }
     },
@@ -301,14 +325,16 @@
       "rates": {
         "input": 2,
         "cachedInput": 0.2,
-        "output": 12
+        "output": 12,
+        "cacheWrite30m": 2.5
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 4,
           "cachedInput": 0.4,
-          "output": 18
+          "output": 18,
+          "cacheWrite30m": 5
         }
       },
       "effectiveFrom": "2026-07-30T00:00:00.000Z"
@@ -325,14 +351,16 @@
       "rates": {
         "input": 1,
         "cachedInput": 0.1,
-        "output": 6
+        "output": 6,
+        "cacheWrite30m": 1.25
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 2,
           "cachedInput": 0.2,
-          "output": 9
+          "output": 9,
+          "cacheWrite30m": 2.5
         }
       }
     },
@@ -347,14 +375,16 @@
       "rates": {
         "input": 0.2,
         "cachedInput": 0.02,
-        "output": 1.2
+        "output": 1.2,
+        "cacheWrite30m": 0.25
       },
       "longContext": {
         "appliesAboveInputTokens": 272000,
         "rates": {
           "input": 0.4,
           "cachedInput": 0.04,
-          "output": 1.8
+          "output": 1.8,
+          "cacheWrite30m": 0.5
         }
       },
       "effectiveFrom": "2026-07-30T00:00:00.000Z"

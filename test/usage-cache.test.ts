@@ -581,7 +581,7 @@ class SpyCodexAdapter extends CodexUsageAdapter {
   }
 }
 
-function codexTokenCountLine(timestamp: string, total: { input: number; cached?: number; output: number }): string {
+function codexTokenCountLine(timestamp: string, total: { input: number; cached?: number; cacheWrite?: number; output: number }): string {
   return JSON.stringify({
     timestamp,
     type: "event_msg",
@@ -591,6 +591,7 @@ function codexTokenCountLine(timestamp: string, total: { input: number; cached?:
         total_token_usage: {
           input_tokens: total.input,
           cached_input_tokens: total.cached ?? 0,
+          ...(total.cacheWrite === undefined ? {} : { cache_write_input_tokens: total.cacheWrite }),
           output_tokens: total.output,
         },
       },
@@ -660,6 +661,30 @@ test("cached importer appends grown codex rollouts incrementally with correct cu
     assert.equal(tokens[1]?.output, 20);
     assert.equal(second.imports[0]?.records.every((record) => record.model === "gpt-test"), true);
     assert.equal(adapter.appendedOutcomes.at(-1), true);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer resumes codex cache-write deltas from the persisted running total", async () => {
+  const fixture = await createFixture();
+  try {
+    const rolloutFile = path.join(fixture.sourceRoot, "rollout-2026-05-01T00-00-00-fixture-cache-write.jsonl");
+    await writeFile(rolloutFile, codexTokenCountLine("2026-05-01T00:01:00.000Z", { input: 100, cacheWrite: 20, output: 10 }) + "\n", "utf8");
+
+    const adapter = new SpyCodexAdapter(fixture.sourceRoot);
+    const importer = new CachedUsageImporter(fixture.cacheRoot);
+    const range = utcRange("2026-05-01", "2026-05-01");
+    await importer.loadForRange({ sources: [source("codex", fixture.sourceRoot, adapter)], range });
+
+    await writeFile(rolloutFile, codexTokenCountLine("2026-05-01T00:02:00.000Z", { input: 250, cacheWrite: 50, output: 30 }) + "\n", { flag: "a" });
+    const second = await importer.loadForRange({ sources: [source("codex", fixture.sourceRoot, adapter)], range });
+
+    assert.equal(adapter.appendedOutcomes.at(-1), true);
+    assert.deepEqual(second.imports[0]?.records.map((record) => record.tokens), [
+      { input: 80, cachedInput: 0, cacheWrite30m: 20, output: 10 },
+      { input: 120, cachedInput: 0, cacheWrite30m: 30, output: 20 },
+    ]);
   } finally {
     await fixture.dispose();
   }

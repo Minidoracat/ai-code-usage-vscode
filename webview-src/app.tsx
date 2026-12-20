@@ -55,6 +55,7 @@ const pricingRateCategories: Array<{ category: Exclude<TokenCategory, "unknown">
   { category: "input", labelKey: "metric.inputTokens" },
   { category: "output", labelKey: "metric.outputTokens" },
   { category: "cachedInput", labelKey: "pricing.cachedInput" },
+  { category: "cacheWrite30m", labelKey: "pricing.cacheWrite30m" },
   { category: "cacheWrite5m", labelKey: "pricing.cacheWrite5m" },
   { category: "cacheWrite1h", labelKey: "pricing.cacheWrite1h" },
   { category: "cacheRead", labelKey: "metric.cacheRead" },
@@ -1398,7 +1399,7 @@ function outputTokens(tokens: TokenBreakdown | undefined): number {
 }
 
 function cacheCreateTokens(tokens: TokenBreakdown | undefined): number {
-  return (tokens?.cacheWrite5m ?? 0) + (tokens?.cacheWrite1h ?? 0);
+  return (tokens?.cacheWrite5m ?? 0) + (tokens?.cacheWrite1h ?? 0) + (tokens?.cacheWrite30m ?? 0);
 }
 
 function cacheReadTokens(tokens: TokenBreakdown | undefined): number {
@@ -1408,7 +1409,8 @@ function cacheReadTokens(tokens: TokenBreakdown | undefined): number {
 /** Cache-hit ratio of input tokens; em dash when there is no input activity. */
 function cacheRateText(tokens: TokenBreakdown | undefined, locale: string): string {
   const read = cacheReadTokens(tokens);
-  const total = (tokens?.input ?? 0) + read;
+  // Codex's input_tokens includes cache writes and OpenAI's hit rate is cached / all input, so writes stay in the denominator.
+  const total = (tokens?.input ?? 0) + read + (tokens?.cacheWrite30m ?? 0);
   if (total <= 0) {
     return "\u2014";
   }

@@ -87,7 +87,9 @@ export class PricingService {
       if (typeof count !== "number") {
         return total;
       }
-      const rate = rates[category as keyof typeof rates];
+      // OpenAI bills a cache write in place of ordinary input, so a rule with no write rate
+      // (GPT-5.5 and earlier, DeepSeek) prices it as input.
+      const rate = rates[category as keyof typeof rates] ?? (category === "cacheWrite30m" ? rates.input : undefined);
       if (typeof rate !== "number") {
         return total;
       }
@@ -236,7 +238,8 @@ function promptTokens(tokens: UsageRecord["tokens"]): number {
     (tokens.cachedInput ?? 0) +
     (tokens.cacheRead ?? 0) +
     (tokens.cacheWrite5m ?? 0) +
-    (tokens.cacheWrite1h ?? 0)
+    (tokens.cacheWrite1h ?? 0) +
+    (tokens.cacheWrite30m ?? 0)
   );
 }
 
