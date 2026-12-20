@@ -1,7 +1,19 @@
 import { createHash } from "node:crypto";
 import { createReadStream, promises as fs } from "node:fs";
+import { pipeline } from "node:stream";
+import zlib from "node:zlib";
 
 export const tailWindowBytes = 4_096;
+
+/** Codex compresses cold rollouts to `<name>.jsonl.zst`: same bytes once decoded, same mtime as the plain file. */
+export function isZstdPath(filePath: string): boolean {
+  return /\.zst$/i.test(filePath);
+}
+
+/** The plain path a compressed file stands in for; other paths are returned unchanged. */
+export function plainPath(filePath: string): string {
+  return filePath.replace(/\.zst$/i, "");
+}
 
 export type JsonlStreamResult = {
   /** Byte offset just past the last complete (newline-terminated) line. */
@@ -22,6 +34,10 @@ export type JsonlStreamResult = {
  * The unterminated tail, if present, is returned instead of being emitted so
  * callers can decide whether to process it (full parse parity) or wait for the
  * writer to finish the line (incremental parse).
+ *
+ * A `.zst` file is decompressed while it is read; offsets and the tail hash
+ * then refer to the decoded bytes, which equal the plain file Codex restores,
+ * so a restored rollout can resume from them. `start` is not supported there.
  */
 export async function streamJsonlLines(
   filePath: string,
@@ -44,8 +60,19 @@ export async function streamJsonlLines(
     }
   };
 
-  const stream = createReadStream(filePath, start > 0 ? { start } : {});
+  const decompress = isZstdPath(filePath) ? zstdDecompressor() : undefined;
+  const file = createReadStream(filePath, start > 0 ? { start } : {});
+  // pipeline forwards a failed open or a corrupt frame to the iterator below.
+  const stream = decompress ? pipeline(file, decompress, () => undefined) : file;
+  // Node before 24.20 (VS Code before 1.139) ends a truncated or empty zstd file without an error, so check the declared size here.
+  let declaredBytes: number | undefined;
+  if (decompress) {
+    declaredBytes = Number.POSITIVE_INFINITY; // nothing read yet: an empty file is truncated too
+    file.once("data", (header) => (declaredBytes = zstdContentSize(header as Buffer)));
+  }
+  let decodedBytes = 0;
   for await (const chunk of stream) {
+    decodedBytes += (chunk as Buffer).length;
     pending = pending.length === 0 ? (chunk as Buffer) : Buffer.concat([pending, chunk as Buffer]);
     let lineStart = 0;
     let newlineIndex = pending.indexOf(10, lineStart);
@@ -65,6 +92,9 @@ export async function streamJsonlLines(
       parsedBytes += lineStart;
       pending = Buffer.from(pending.subarray(lineStart));
     }
+  }
+  if (declaredBytes !== undefined && decodedBytes < declaredBytes) {
+    throw new Error("Compressed session file is truncated.");
   }
 
   let partialTail: string | undefined;
@@ -105,6 +135,45 @@ export async function tailMatches(filePath: string, parsedBytes: number, tailHas
   } finally {
     await handle?.close();
   }
+}
+
+/**
+ * Decoded size the first zstd frame declares in its header (Codex always declares one).
+ * Infinity when the header itself is cut off; undefined when no size is declared or the bytes are not zstd, which the decoder rejects.
+ */
+export function zstdContentSize(header: Buffer): number | undefined {
+  if (header.length >= 4 && header.readUInt32LE(0) !== 0xfd2fb528) {
+    return undefined;
+  }
+  if (header.length < 6) {
+    return Number.POSITIVE_INFINITY; // shorter than the smallest frame header
+  }
+  const descriptor = header[4] ?? 0;
+  const singleSegment = (descriptor >> 5) & 1;
+  const fieldBytes = [singleSegment, 2, 4, 8][descriptor >> 6] ?? 0;
+  const offset = 5 + (singleSegment ? 0 : 1) + ([0, 1, 2, 4][descriptor & 3] ?? 0);
+  if (fieldBytes === 0) {
+    return undefined;
+  }
+  if (header.length < offset + fieldBytes) {
+    return Number.POSITIVE_INFINITY;
+  }
+  if (fieldBytes === 1) {
+    return header[offset];
+  }
+  if (fieldBytes === 2) {
+    return header.readUInt16LE(offset) + 256; // the 2-byte field is stored minus 256
+  }
+  return fieldBytes === 4 ? header.readUInt32LE(offset) : Number(header.readBigUInt64LE(offset));
+}
+
+function zstdDecompressor(): zlib.ZstdDecompress {
+  // Node gained zstd in 22.15; VS Code ships it from 1.101.
+  if (typeof zlib.createZstdDecompress !== "function") {
+    throw new Error("Reading zstd-compressed sessions needs VS Code 1.101 or later; this editor's runtime has no zstd support.");
+  }
+  // 64 KiB chunks: the line splitter above re-copies its pending buffer per chunk, so the 16 KiB default is ~4x slower on long lines.
+  return zlib.createZstdDecompress({ chunkSize: 64 * 1024 });
 }
 
 async function readWindowBefore(filePath: string, end: number): Promise<Buffer> {

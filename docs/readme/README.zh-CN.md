@@ -68,6 +68,8 @@
 
 在原生 Windows VS Code 中，`~` 会解析为当前 Windows user home，例如 `C:\Users\<user>\.claude\projects` 和 `C:\Users\<user>\.codex\sessions`。
 
+Codex 开启本地对话记录压缩后（`config.toml` 的 `features.local_thread_store_compression`，或 Codex 扩展设置里的「压缩本地保存的聊天历史记录」），会把超过一周没有更新的 session 压缩成 `.jsonl.zst`。读取压缩文件需要 VS Code 1.101 或更高版本；较旧的编辑器会保留压缩前已导入的用量，其余压缩文件列为无法读取。
+
 在 Remote SSH 或 WSL 窗口中，extension 会在 remote extension host 中运行，并读取 remote 或 WSL 的 home directory。如果你在 remote 环境工作，但想查看 Windows host 的使用量，请配置 extension host 可读取的路径。
 
 ## 成本估算

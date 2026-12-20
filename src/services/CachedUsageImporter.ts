@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { JsonUsageAdapter, UsageFileRef } from "../adapters/JsonUsageAdapter";
 import { jsonUsageParserVersion } from "../adapters/JsonUsageAdapter";
+import { isZstdPath, plainPath } from "../adapters/jsonlStream";
 import { dedupeRecords } from "../domain/dedupe";
 import type { AdapterImportResult, ImportIssue, SourceMeta, TimeRange, UsageProvider, UsageRecord } from "../domain/types";
 
@@ -314,7 +315,8 @@ export class CachedUsageImporter {
       // even when size/mtime did not move (a fixed permission bit does not
       // bump either).
       const cachedReadFailed = Boolean(cached && readFailed(cached.diagnostics));
-      const fingerprintUnchanged = Boolean(cached && !cachedReadFailed && cached.mtimeMs === file.mtimeMs && cached.size === file.size);
+      // Codex stamps a compressed rollout with the plain file's mtime and never rewrites it, so its mtime alone identifies the content.
+      const fingerprintUnchanged = Boolean(cached && !cachedReadFailed && cached.mtimeMs === file.mtimeMs && (cached.size === file.size || isZstdPath(file.filePath)));
       const skip = forceReparse ? false : shouldSkipFileForRange(source.provider, file, cached, fingerprintUnchanged, range);
       if (skip === "backlog") {
         // Never parsed and pruned for this range: real historical backlog.
@@ -901,7 +903,8 @@ function sourceRootHash(provider: UsageProvider, sourcePath: string, platform: N
 }
 
 function sourceFileHash(sourceRootId: string, filePath: string): string {
-  return shortHash(sourceRootId, normalizeNativePath(filePath, process.platform));
+  // A rollout keeps its cache entry when Codex compresses it or restores it.
+  return shortHash(sourceRootId, normalizeNativePath(plainPath(filePath), process.platform));
 }
 
 function sourceFileKey(provider: UsageProvider, sourceRootId: string, sourceFileId: string): SourceFileCacheKey {
