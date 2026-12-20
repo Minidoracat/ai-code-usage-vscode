@@ -1226,7 +1226,7 @@ function HourInput(props: { id: string; value: string | undefined; label: string
         class="custom-hour-input"
         list={props.id}
         maxLength={5}
-        placeholder="\u2014"
+        placeholder="—"
         value={props.value ?? ""}
         aria-label={props.label}
         spellcheck={false}
