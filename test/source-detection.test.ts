@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { supportedProviders } from "../src/domain/types";
-import { isNativeUsagePath, SourceDetectionService, usageSourceCandidates } from "../src/services/SourceDetectionService";
+import { codexArchivedSessionsPath, isNativeUsagePath, SourceDetectionService, usageSourceCandidates } from "../src/services/SourceDetectionService";
 
 test("source detection previews existing Claude and Codex usage roots", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "ai-code-usage-home-"));
@@ -21,6 +21,23 @@ test("source detection previews existing Claude and Codex usage roots", async ()
     assert.equal(detected.length, 2);
     assert.equal(detected.find((source) => source.provider === "claude")?.files, 1);
     assert.equal(detected.find((source) => source.provider === "codex")?.files, 1);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("source detection finds Codex when every chat is archived", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "ai-code-usage-home-"));
+  try {
+    await mkdir(path.join(home, ".codex", "sessions", "2026", "05", "01"), { recursive: true });
+    await mkdir(path.join(home, ".codex", "archived_sessions"), { recursive: true });
+    await writeFile(path.join(home, ".codex", "archived_sessions", "rollout-2026-05-01T00-00-00-fixture.jsonl"), "{}\n");
+
+    const detected = await new SourceDetectionService(home, {}).detect();
+
+    assert.deepEqual(detected, [{ provider: "codex", sourcePath: path.join(home, ".codex", "sessions"), files: 1 }]);
+    assert.equal(codexArchivedSessionsPath(path.join(home, ".codex", "Sessions")), path.join(home, ".codex", "archived_sessions"));
+    assert.equal(codexArchivedSessionsPath(path.join(home, ".codex")), undefined);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

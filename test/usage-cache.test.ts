@@ -731,6 +731,26 @@ test("codex listing adds a sibling archived_sessions folder only when it exists"
     const listed = await adapter.listUsageFiles();
     assert.deepEqual(listed.files.map((file) => file.filePath), [archivedFile]);
     assert.deepEqual([...listed.warnings, ...listed.errors], [], "an empty sessions folder is not reported while archived rollouts exist");
+
+    // A rollout archived between the two folder scans shows up in both listings; it counts once.
+    const staleLive = path.join(sessions, "2026", "05", "01", path.basename(archivedFile));
+    await mkdir(path.dirname(staleLive), { recursive: true });
+    await writeFile(staleLive, codexTokenCountLine("2026-05-01T00:01:00.000Z", { input: 100, output: 10 }) + "\n", "utf8");
+    assert.deepEqual((await adapter.listUsageFiles()).files.map((file) => file.filePath), [archivedFile]);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("codex listing ignores an archived_sessions entry that is not a folder", async () => {
+  const fixture = await createFixture();
+  try {
+    const sessions = path.join(fixture.sourceRoot, "Sessions");
+    await mkdir(sessions);
+    await writeFile(path.join(fixture.sourceRoot, "archived_sessions"), "{}\n", "utf8");
+    const listed = await new CodexUsageAdapter(sessions).listUsageFiles();
+    assert.deepEqual(listed.files, []);
+    assert.deepEqual(listed.errors, []);
   } finally {
     await fixture.dispose();
   }

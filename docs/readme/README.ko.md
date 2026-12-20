@@ -70,6 +70,8 @@ dashboard는 다음 중 하나로 열 수 있습니다.
 
 Codex에서 로컬 기록 압축을 켜면(`config.toml`의 `features.local_thread_store_compression` 또는 Codex 확장 설정의 「로컬 채팅 기록 압축」) 일주일 넘게 업데이트되지 않은 session이 `.jsonl.zst`로 압축됩니다. 압축 파일을 읽으려면 VS Code 1.101 이상이 필요합니다. 이전 편집기는 압축 전에 가져온 사용량을 유지하고, 나머지 압축 파일은 읽을 수 없는 파일로 표시합니다.
 
+Codex 경로가 `sessions`라는 이름의 폴더이면 옆의 `archived_sessions` 폴더도 읽습니다. Codex는 보관한 채팅을 이 폴더로 옮기므로, 채팅을 보관하거나 보관 해제해도 사용량이 유지됩니다. 소스 자동 감지도 보관한 채팅을 셉니다.
+
 Remote SSH 또는 WSL 창에서는 extension이 remote extension host에서 실행되며 remote 또는 WSL home directory를 읽습니다. remote 환경에서 작업하면서 Windows host의 사용량을 확인하려면 해당 extension host에서 읽을 수 있는 경로를 설정하세요.
 
 ## 비용 추정

@@ -4,7 +4,7 @@ import type { AdapterImportResult, ImportIssue, SourceKind, SourceMeta, TokenBre
 import { JsonUsageAdapter, jsonUsageParserVersion } from "./JsonUsageAdapter";
 import type { UsageFileListResult, UsageFileParseOutcome } from "./JsonUsageAdapter";
 import { isZstdPath, plainPath, streamJsonlLines, tailMatches } from "./jsonlStream";
-import { usageFileNameFilter } from "../services/SourceDetectionService";
+import { codexArchivedSessionsPath, usageFileNameFilter } from "../services/SourceDetectionService";
 
 const modelContextPaths = ["model", "message.model", "response.model", "payload.model", "payload.collaboration_mode.settings.model"];
 const sessionIdPaths = ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"];
@@ -69,21 +69,25 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
     return listed;
   }
 
-  /** Codex archives a thread by renaming its rollout from `sessions/` into the sibling `archived_sessions/`, and unarchives it back. */
   private async addArchivedSessions(listed: UsageFileListResult): Promise<void> {
-    if (!listed.sourcePath || path.basename(listed.sourcePath) !== "sessions") {
+    const archivedPath = listed.sourcePath ? codexArchivedSessionsPath(listed.sourcePath) : undefined;
+    if (!archivedPath) {
       return;
     }
-    const archivedPath = path.join(path.dirname(listed.sourcePath), "archived_sessions");
     try {
-      await fs.stat(archivedPath);
+      if (!(await fs.stat(archivedPath)).isDirectory()) {
+        return;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return; // Codex creates it on the first archive.
       }
     }
+    // Each folder keeps its own file cap and limit warning, so a large archive cannot crowd out live sessions.
     const archived = await super.listUsageFiles({ usagePath: archivedPath });
-    listed.files.push(...archived.files);
+    // A rollout archived between the two scans is listed in both folders; only the archived copy still exists.
+    const archivedNames = new Set(archived.files.map((file) => path.basename(plainPath(file.filePath))));
+    listed.files = [...listed.files.filter((file) => !archivedNames.has(path.basename(plainPath(file.filePath)))), ...archived.files];
     listed.errors.push(...archived.errors);
     listed.sourceMeta.push(...archived.sourceMeta);
     const notEmptyDirectory = (warning: ImportIssue) => warning.code !== "empty_directory";
