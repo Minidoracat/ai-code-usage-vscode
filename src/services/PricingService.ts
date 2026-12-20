@@ -161,12 +161,24 @@ function rulesFor(rules: PricingRule[], provider: UsageRecord["provider"], norma
 }
 
 /**
- * pi transcripts carry the upstream model id. When the catalog has no
- * pi-specific rule for it, price with the vendor's own rules (imported cost
+ * A source that carries another vendor's model id prices with that vendor's
+ * rules unless the catalog has a rule for the source itself (imported cost
  * still wins in estimate()).
  */
 function pricingProviderFor(rules: PricingRule[], provider: UsageRecord["provider"], normalizedModel: string): UsageRecord["provider"] {
-  if (provider !== "pi" || rulesFor(rules, "pi", normalizedModel).length > 0) {
+  const vendor = vendorProviderFor(provider, normalizedModel);
+  // lookupRule calls this per record ahead of its caches: scan the catalog only when a fallback is possible.
+  return vendor === provider || rulesFor(rules, provider, normalizedModel).length > 0 ? provider : vendor;
+}
+
+/** A returned vendor must map to itself: lookupRule resolves the resolved provider again on a cache miss. */
+function vendorProviderFor(provider: UsageRecord["provider"], normalizedModel: string): UsageRecord["provider"] {
+  // DeepSeek bills one price list on every endpoint; its rules live under `claude`
+  // because Claude Code reaches it through the Anthropic-format endpoint.
+  if ((provider === "codex" || provider === "pi") && normalizedModel.startsWith("deepseek")) {
+    return "claude";
+  }
+  if (provider !== "pi") {
     return provider;
   }
   if (normalizedModel.startsWith("claude")) {
