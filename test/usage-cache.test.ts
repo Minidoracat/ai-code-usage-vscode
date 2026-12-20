@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -685,6 +685,52 @@ test("cached importer resumes codex cache-write deltas from the persisted runnin
       { input: 80, cachedInput: 0, cacheWrite30m: 20, output: 10 },
       { input: 120, cachedInput: 0, cacheWrite30m: 30, output: 20 },
     ]);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("cached importer keeps codex usage when Codex archives or unarchives a rollout", async () => {
+  const fixture = await createFixture();
+  try {
+    const sessions = path.join(fixture.sourceRoot, "sessions");
+    const archived = path.join(fixture.sourceRoot, "archived_sessions");
+    const name = "rollout-2026-05-01T00-00-00-fixture-archive.jsonl";
+    const live = path.join(sessions, "2026", "05", "01", name);
+    await mkdir(path.dirname(live), { recursive: true });
+    await writeFile(live, [codexTurnContextLine("2026-05-01T00:00:00.000Z", "gpt-test"), codexTokenCountLine("2026-05-01T00:01:00.000Z", { input: 100, output: 10 })].join("\n") + "\n", "utf8");
+
+    const adapter = new CodexUsageAdapter(sessions);
+    const importer = new CachedUsageImporter(fixture.cacheRoot);
+    const inputs = async () =>
+      (await importer.loadForRange({ sources: [source("codex", sessions, adapter)], range: utcRange("2026-05-01", "2026-05-01") })).imports[0]?.records.map((record) => record.tokens.input);
+    assert.deepEqual(await inputs(), [100]);
+
+    // Codex archives and unarchives with a plain rename between these two folders.
+    await mkdir(archived);
+    await rename(live, path.join(archived, name));
+    assert.deepEqual(await inputs(), [100]);
+    await rename(path.join(archived, name), live);
+    assert.deepEqual(await inputs(), [100]);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("codex listing adds a sibling archived_sessions folder only when it exists", async () => {
+  const fixture = await createFixture();
+  try {
+    const sessions = path.join(fixture.sourceRoot, "sessions");
+    await mkdir(sessions);
+    const adapter = new CodexUsageAdapter(sessions);
+    assert.deepEqual((await adapter.listUsageFiles()).errors, []);
+
+    const archivedFile = path.join(fixture.sourceRoot, "archived_sessions", "rollout-2026-05-01T00-00-00-fixture-archived.jsonl");
+    await mkdir(path.dirname(archivedFile));
+    await writeFile(archivedFile, codexTokenCountLine("2026-05-01T00:01:00.000Z", { input: 100, output: 10 }) + "\n", "utf8");
+    const listed = await adapter.listUsageFiles();
+    assert.deepEqual(listed.files.map((file) => file.filePath), [archivedFile]);
+    assert.deepEqual([...listed.warnings, ...listed.errors], [], "an empty sessions folder is not reported while archived rollouts exist");
   } finally {
     await fixture.dispose();
   }

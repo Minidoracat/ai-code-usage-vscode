@@ -1,3 +1,4 @@
+import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { AdapterImportResult, ImportIssue, SourceKind, SourceMeta, TokenBreakdown, UsageProvider, UsageRecord } from "../domain/types";
 import { JsonUsageAdapter, jsonUsageParserVersion } from "./JsonUsageAdapter";
@@ -61,10 +62,35 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
 
   public override async listUsageFiles(options?: { usagePath?: string }): Promise<UsageFileListResult> {
     const listed = await super.listUsageFiles(options);
+    await this.addArchivedSessions(listed);
     // Codex publishes one form before removing the other, so both can exist for a moment; the plain file wins, as in Codex.
     const paths = new Set(listed.files.map((file) => file.filePath));
     listed.files = listed.files.filter((file) => !isZstdPath(file.filePath) || !paths.has(plainPath(file.filePath)));
     return listed;
+  }
+
+  /** Codex archives a thread by renaming its rollout from `sessions/` into the sibling `archived_sessions/`, and unarchives it back. */
+  private async addArchivedSessions(listed: UsageFileListResult): Promise<void> {
+    if (!listed.sourcePath || path.basename(listed.sourcePath) !== "sessions") {
+      return;
+    }
+    const archivedPath = path.join(path.dirname(listed.sourcePath), "archived_sessions");
+    try {
+      await fs.stat(archivedPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return; // Codex creates it on the first archive.
+      }
+    }
+    const archived = await super.listUsageFiles({ usagePath: archivedPath });
+    listed.files.push(...archived.files);
+    listed.errors.push(...archived.errors);
+    listed.sourceMeta.push(...archived.sourceMeta);
+    const notEmptyDirectory = (warning: ImportIssue) => warning.code !== "empty_directory";
+    listed.warnings.push(...archived.warnings.filter(notEmptyDirectory));
+    if (listed.files.length > 0) {
+      listed.warnings = listed.warnings.filter(notEmptyDirectory);
+    }
   }
 
   protected override async readFile(filePath: string, result: AdapterImportResult, readAt: string): Promise<void> {
