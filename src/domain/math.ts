@@ -33,7 +33,7 @@ export function addCost(a: UsageCost | undefined, b: UsageCost | undefined): Usa
   };
 }
 
-/** The whole prompt: uncached input plus cache reads and writes, which every adapter keeps in separate categories. */
+/** The whole prompt: uncached input plus cache reads and writes, summed over the normalized token categories. */
 export function promptTokens(tokens: TokenBreakdown): number {
   return (
     (tokens.input ?? 0) +
