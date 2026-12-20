@@ -316,10 +316,8 @@ test("pricing timestamp selection skips malformed startedAt and falls back to ob
       },
     ],
   });
-  const malformedStartedAt = {
-    ...record("codex", "gpt-5.5", { input: 1_000_000, output: 1_000_000 }, "2026-05-02T00:00:00.000Z"),
-    startedAt: "not-a-date",
-  };
+  const dated = record("codex", "gpt-5.5", { input: 1_000_000, output: 1_000_000 }, "2026-05-02T00:00:00.000Z");
+  const malformedStartedAt = { ...dated, startedAt: "not-a-date", source: { ...dated.source, readAt: "2026-12-01T00:00:00.000Z" } };
   const estimate = pricing.estimate(malformedStartedAt);
 
   assert.equal(estimate.available, true);
@@ -424,6 +422,10 @@ test("DeepSeek prices each record at the peak or off-peak rate of its window", a
   const undated = { ...record("claude", "deepseek-v4-flash", { input: 1_000_000 }, "not-a-date"), observedAt: "not-a-date" };
   const fallback = pricing.estimate(undated);
   assert.equal(fallback.available && fallback.cost.amount, 0.3, "no usable timestamp: latest window at peak");
+  // What the JSON parsers emit for a record without a timestamp: observedAt is the read time (a Saturday here).
+  const readTimeOnly = { ...record("claude", "deepseek-v4-flash", { input: 1_000_000 }, "2026-12-19T02:00:00.000Z"), startedAt: undefined };
+  const readTime = pricing.estimate(readTimeOnly);
+  assert.equal(readTime.available && readTime.cost.amount, 0.3, "read time is not a usage time: peak");
 });
 
 test("Claude Haiku 5.5 tiers on the whole prompt, cache reads and writes included", async () => {
@@ -455,7 +457,7 @@ function validOffPeak(): PricingRule["offPeak"] {
   return { peakHoursUtc: [[1, 4], [6, 10]], peakWeekdaysOnly: true, rates: { input: 2.5, cachedInput: 0.25, output: 15 } };
 }
 
-const invalidOffPeakCases: Array<{ name: string; offPeak: unknown; longContext?: unknown; diagnostic: string }> = [
+const invalidOffPeakCases: Array<{ name: string; offPeak: unknown; longContext?: unknown; rates?: unknown; diagnostic: string }> = [
   { name: "no peak hours", offPeak: { ...validOffPeak(), peakHoursUtc: [] }, diagnostic: "offPeak.peakHoursUtc" },
   { name: "adjacent ranges", offPeak: { ...validOffPeak(), peakHoursUtc: [[1, 4], [4, 10]] }, diagnostic: "offPeak.peakHoursUtc" },
   { name: "descending ranges", offPeak: { ...validOffPeak(), peakHoursUtc: [[6, 10], [1, 4]] }, diagnostic: "offPeak.peakHoursUtc" },
@@ -473,6 +475,12 @@ const invalidOffPeakCases: Array<{ name: string; offPeak: unknown; longContext?:
     diagnostic: "offPeak.rates.input must not exceed the peak rate",
   },
   {
+    name: "non-numeric peak rate",
+    offPeak: validOffPeak(),
+    rates: { input: "oops", cachedInput: 0.5, output: 30 },
+    diagnostic: "offPeak.rates.input must not exceed the peak rate",
+  },
+  {
     name: "combined with long context",
     offPeak: validOffPeak(),
     longContext: { appliesAboveInputTokens: 272_000, rates: { input: 10, cachedInput: 1, output: 45 } },
@@ -480,9 +488,10 @@ const invalidOffPeakCases: Array<{ name: string; offPeak: unknown; longContext?:
   },
 ];
 
-function pricingCatalogWithOffPeak(offPeak: unknown, longContext?: unknown): PricingCatalog {
+function pricingCatalogWithOffPeak(offPeak: unknown, longContext?: unknown, rates?: unknown): PricingCatalog {
   const catalog = pricingCatalogWithLongContext(longContext);
-  catalog.rules[0] = { ...catalog.rules[0]!, offPeak: offPeak as PricingRule["offPeak"] };
+  const rule = catalog.rules[0]!;
+  catalog.rules[0] = { ...rule, rates: (rates ?? rule.rates) as PricingRule["rates"], offPeak: offPeak as PricingRule["offPeak"] };
   return catalog;
 }
 
@@ -493,9 +502,17 @@ test("pricing CLI reports alias conflicts and missing aliases as diagnostics", a
     conflict.rules.push({ ...conflict.rules[0]!, model: "gpt-other", modelAliases: ["GPT-Test"] });
     const missing = pricingCatalogWithLongContext(undefined);
     delete (missing.rules[0] as Partial<PricingRule>).modelAliases;
+    // Two dated windows: the window check also reads modelAliases.
+    const notArray = pricingCatalogWithLongContext(undefined);
+    const first = { ...notArray.rules[0]!, modelAliases: { gpt: true } as unknown as string[] };
+    notArray.rules = [
+      { ...first, effectiveTo: "2026-09-01T00:00:00.000Z" },
+      { ...first, effectiveFrom: "2026-09-01T00:00:00.000Z" },
+    ];
     for (const [name, catalog, diagnostic] of [
       ["alias conflict", conflict, "codex:gpt-test is claimed by both gpt-test and gpt-other"],
       ["missing aliases", missing, "missing modelAliases"],
+      ["aliases not an array", notArray, "modelAliases must be an array of strings"],
     ] as const) {
       const catalogPath = join(directory, `${name.replace(" ", "-")}.json`);
       await writeFile(catalogPath, JSON.stringify(catalog), "utf8");
@@ -517,8 +534,8 @@ test("runtime and CLI pricing checks accept a valid off-peak tier and reject the
     const valid = runPricingCheck(validPath);
     assert.equal(valid.status, 0, valid.stderr);
 
-    for (const [index, { name, offPeak, longContext, diagnostic }] of invalidOffPeakCases.entries()) {
-      const catalog = pricingCatalogWithOffPeak(offPeak, longContext);
+    for (const [index, { name, offPeak, longContext, rates, diagnostic }] of invalidOffPeakCases.entries()) {
+      const catalog = pricingCatalogWithOffPeak(offPeak, longContext, rates);
       assert.deepEqual(validatePricingMetadata(catalog), { ok: false, reason: "missing_pricing_metadata" }, name);
       const catalogPath = join(directory, `invalid-${index}.json`);
       await writeFile(catalogPath, JSON.stringify(catalog), "utf8");

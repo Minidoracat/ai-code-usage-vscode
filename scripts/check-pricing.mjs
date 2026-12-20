@@ -21,6 +21,9 @@ for (const catalogPath of catalogPaths) {
         failures.push(`${catalogPath} pricing rule ${index} missing ${field}`);
       }
     }
+    if (rule.modelAliases !== undefined && (!Array.isArray(rule.modelAliases) || rule.modelAliases.some((alias) => typeof alias !== "string"))) {
+      failures.push(`${catalogPath} pricing rule ${index} modelAliases must be an array of strings`);
+    }
     for (const field of ["effectiveFrom", "effectiveTo"]) {
       if (rule[field] !== undefined && (typeof rule[field] !== "string" || Number.isNaN(new Date(rule[field]).getTime()))) {
         failures.push(`${catalogPath} pricing rule ${index} has invalid ${field}`);
@@ -80,7 +83,8 @@ for (const catalogPath of catalogPaths) {
       }
       if (checkTierRates(label, rule.rates, rule.offPeak.rates)) {
         for (const [key, rate] of Object.entries(rule.offPeak.rates)) {
-          if (rate > rule.rates[key]) {
+          // Same test as the runtime (`rate <= base`), so a non-numeric base rate fails here too.
+          if (!(rate <= rule.rates[key])) {
             failures.push(`${label}.rates.${key} must not exceed the peak rate`);
           }
         }

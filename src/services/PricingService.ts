@@ -244,7 +244,9 @@ function isOffPeak(offPeak: NonNullable<PricingRule["offPeak"]>, at: Date | unde
 }
 
 function pricingInstant(record: UsageRecord): Date | undefined {
-  for (const timestamp of [record.startedAt, record.observedAt, record.endedAt]) {
+  // Parsers fill observedAt with the read time when a record has no timestamp; that is not when the usage happened.
+  const observedAt = record.observedAt === record.source.readAt ? undefined : record.observedAt;
+  for (const timestamp of [record.startedAt, observedAt, record.endedAt]) {
     if (!timestamp) {
       continue;
     }
