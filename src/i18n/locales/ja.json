@@ -58,7 +58,6 @@
   "metric.messages": "メッセージ数",
   "metric.costPerMessage": "メッセージ単価",
   "metric.tokensPerMessage": "メッセージあたり Token",
-  "metric.cacheRatio": "キャッシュ比率",
   "section.providers": "プロバイダー",
   "section.summary": "概要",
   "section.models": "モデル使用量",

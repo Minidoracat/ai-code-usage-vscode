@@ -16,6 +16,7 @@ import type {
 } from "../src/domain/types";
 import { supportedProviders } from "../src/domain/types";
 import { convertPricingCatalog, convertSummaryCurrency, defaultDisplayCurrency } from "../src/domain/currency";
+import { cacheHitRate } from "../src/domain/math";
 import { timeRangeKinds } from "../src/domain/timeRange";
 import { findPricingRule } from "../src/services/PricingService";
 import { zonedLocalTimeToUtc } from "../src/services/TimeZoneService";
@@ -1179,7 +1180,7 @@ function SessionTable(props: { summary: UsageSummary; locale: string; translate:
             <th class="numeric">{translate("metric.cacheRead")}</th>
             <th class="numeric">{translate("metric.costPerMessage")}</th>
             <th class="numeric">{translate("metric.tokensPerMessage")}</th>
-            <th class="numeric">{translate("metric.cacheRatio")}</th>
+            <th class="numeric">{translate("metric.cacheRate")}</th>
           </tr>
         </thead>
         <tbody>
@@ -1208,7 +1209,7 @@ function SessionTable(props: { summary: UsageSummary; locale: string; translate:
                   <CostValue cost={session.cost} text={formatCostPerMessage(session.cost, session.records, locale, translate)} locale={locale} translate={translate} />
                 </td>
                 <td class="numeric">{formatAverage(totalTokens, session.records, locale)}</td>
-                <td class="numeric">{formatPercent(cacheReadTokens(session.tokens), totalTokens, locale)}</td>
+                <td class="numeric">{cacheRateText(session.tokens, locale)}</td>
               </tr>
             );
           })}
@@ -1406,15 +1407,10 @@ function cacheReadTokens(tokens: TokenBreakdown | undefined): number {
   return (tokens?.cacheRead ?? 0) + (tokens?.cachedInput ?? 0);
 }
 
-/** Cache-hit ratio of input tokens; em dash when there is no input activity. */
+/** Cache-hit rate of all input tokens; em dash when there is no input activity. */
 function cacheRateText(tokens: TokenBreakdown | undefined, locale: string): string {
-  const read = cacheReadTokens(tokens);
-  // Codex's input_tokens includes cache writes and OpenAI's hit rate is cached / all input, so writes stay in the denominator.
-  const total = (tokens?.input ?? 0) + read + (tokens?.cacheWrite30m ?? 0);
-  if (total <= 0) {
-    return "\u2014";
-  }
-  return cachedNumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(read / total);
+  const rate = cacheHitRate(tokens ?? {});
+  return rate === undefined ? "\u2014" : cachedNumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(rate);
 }
 
 function tokenMetricValue(tokens: TokenBreakdown | undefined, metric: Exclude<ChartMetric, "cost" | "records">): number {
@@ -1655,13 +1651,6 @@ function formatAverage(total: number, count: number, locale: string): string {
     return formatNumber(0, locale);
   }
   return cachedNumberFormat(locale, { maximumFractionDigits: total / count < 10 ? 1 : 0 }).format(total / count);
-}
-
-function formatPercent(value: number, total: number, locale: string): string {
-  if (total <= 0) {
-    return cachedNumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(0);
-  }
-  return cachedNumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(value / total);
 }
 
 function formatDate(value: string | undefined, locale: string, timeZone: string): string {

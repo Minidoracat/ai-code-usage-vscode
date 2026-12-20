@@ -58,7 +58,6 @@
   "metric.messages": "訊息數",
   "metric.costPerMessage": "每訊息成本",
   "metric.tokensPerMessage": "每訊息 Token",
-  "metric.cacheRatio": "快取比例",
   "section.providers": "服務來源",
   "section.summary": "總覽",
   "section.models": "模型使用量",

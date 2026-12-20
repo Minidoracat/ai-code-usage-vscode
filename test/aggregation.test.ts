@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import type { AdapterImportResult, PricingCatalog, UsageRecord } from "../src/domain/types";
 import { supportedProviders } from "../src/domain/types";
+import { cacheHitRate } from "../src/domain/math";
 import { PricingService } from "../src/services/PricingService";
 import { UsageAggregator } from "../src/services/UsageAggregator";
 import { TimeRangeService } from "../src/services/TimeRangeService";
@@ -308,3 +309,14 @@ function importResult(input: UsageRecord[]): AdapterImportResult {
     sourceMeta: [],
   };
 }
+
+test("cache hit rate divides cache reads by all input tokens, cache writes included and output excluded", () => {
+  // Claude: input_tokens excludes cache reads and writes, so writes are misses that belong in the denominator.
+  assert.equal(cacheHitRate({ input: 10, cacheRead: 30, cacheWrite5m: 200, cacheWrite1h: 500, output: 999 }), 30 / 740);
+  // Codex after splitting input_tokens: same rate as cached / raw input.
+  assert.equal(cacheHitRate({ input: 0, cachedInput: 40, cacheWrite30m: 60, output: 10 }), 0.4);
+  assert.equal(cacheHitRate({ input: 1000, cacheRead: 5000, cacheWrite5m: 300 }), 5000 / 6300);
+  assert.equal(cacheHitRate({ cacheWrite5m: 100 }), 0);
+  assert.equal(cacheHitRate({ output: 50 }), undefined);
+  assert.equal(cacheHitRate({}), undefined);
+});
