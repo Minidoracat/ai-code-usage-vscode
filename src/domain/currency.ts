@@ -111,6 +111,7 @@ function convertPricingRule(rule: PricingRule, currency: DisplayCurrency): Prici
     ...(rule.longContext
       ? { longContext: { ...rule.longContext, rates: convertRates(rule.longContext.rates, currency.rate) } }
       : {}),
+    ...(rule.offPeak ? { offPeak: { ...rule.offPeak, rates: convertRates(rule.offPeak.rates, currency.rate) } } : {}),
   };
 }
 

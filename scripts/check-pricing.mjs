@@ -44,18 +44,63 @@ for (const catalogPath of catalogPaths) {
       if (typeof threshold !== "number" || !Number.isSafeInteger(threshold) || threshold <= 0) {
         failures.push(`${label}.appliesAboveInputTokens must be a positive safe integer`);
       }
-      if (!isRecord(rates) || Object.keys(rates).length === 0) {
-        failures.push(`${label}.rates must be a non-empty object`);
+      checkTierRates(label, rule.rates, rates);
+    }
+    if (rule.offPeak !== undefined) {
+      const label = `${catalogPath} pricing rule ${index} offPeak`;
+      if (!isRecord(rule.offPeak)) {
+        failures.push(`${label} must be an object`);
         continue;
       }
-      if (Object.values(rates).some((rate) => typeof rate !== "number" || !Number.isFinite(rate) || rate < 0)) {
-        failures.push(`${label}.rates values must be finite nonnegative numbers`);
+      if (rule.longContext !== undefined) {
+        failures.push(`${label} cannot be combined with longContext`);
       }
-      const baseKeys = isRecord(rule.rates) ? Object.keys(rule.rates).sort() : [];
-      const longKeys = Object.keys(rates).sort();
-      if (!isRecord(rule.rates) || baseKeys.length !== longKeys.length || baseKeys.some((key, keyIndex) => key !== longKeys[keyIndex])) {
-        failures.push(`${label}.rates keys must match base rates`);
+      if (typeof rule.offPeak.peakWeekdaysOnly !== "boolean") {
+        failures.push(`${label}.peakWeekdaysOnly must be a boolean`);
       }
+      const hours = rule.offPeak.peakHoursUtc;
+      let previousEnd = -1;
+      const validHours =
+        Array.isArray(hours) &&
+        hours.length > 0 &&
+        hours.every((range) => {
+          const ok =
+            Array.isArray(range) &&
+            range.length === 2 &&
+            range.every(Number.isInteger) &&
+            range[0] > previousEnd &&
+            range[0] >= 0 &&
+            range[1] > range[0] &&
+            range[1] <= 24;
+          previousEnd = ok ? range[1] : 99;
+          return ok;
+        });
+      if (!validHours) {
+        failures.push(`${label}.peakHoursUtc must be ascending, non-adjacent [start, end) integer hours within 0-24`);
+      }
+      if (checkTierRates(label, rule.rates, rule.offPeak.rates)) {
+        for (const [key, rate] of Object.entries(rule.offPeak.rates)) {
+          if (rate > rule.rates[key]) {
+            failures.push(`${label}.rates.${key} must not exceed the peak rate`);
+          }
+        }
+      }
+    }
+  }
+
+  // Malformed rules were reported above; the cross-rule checks below only need to not crash on them.
+  const aliasesOf = (rule) => (Array.isArray(rule.modelAliases) ? rule.modelAliases : []);
+
+  // A model name or alias must resolve to one model per provider.
+  const owners = new Map();
+  for (const rule of catalog.rules) {
+    const names = [rule.model, ...aliasesOf(rule)].filter((value) => typeof value === "string");
+    for (const name of new Set(names.map((value) => value.toLowerCase()))) {
+      const key = `${rule.provider}:${name}`;
+      if (owners.has(key) && owners.get(key) !== rule.model) {
+        failures.push(`${catalogPath} ${key} is claimed by both ${owners.get(key)} and ${rule.model}`);
+      }
+      owners.set(key, rule.model);
     }
   }
 
@@ -70,7 +115,7 @@ for (const catalogPath of catalogPaths) {
     if (rules.length < 2) {
       continue;
     }
-    const aliasSets = new Set(rules.map((rule) => JSON.stringify([...rule.modelAliases].sort())));
+    const aliasSets = new Set(rules.map((rule) => JSON.stringify([...aliasesOf(rule)].sort())));
     if (aliasSets.size > 1) {
       failures.push(`${catalogPath} ${key} dated rules have inconsistent modelAliases`);
     }
@@ -95,6 +140,26 @@ if (failures.length > 0) {
 }
 
 console.log(`pricing metadata ok: checked ${catalogPaths.length} catalogs`);
+
+/** Pushes failures and returns true when a tier's rates are valid against the base rates. */
+function checkTierRates(label, base, rates) {
+  if (!isRecord(rates) || Object.keys(rates).length === 0) {
+    failures.push(`${label}.rates must be a non-empty object`);
+    return false;
+  }
+  let ok = true;
+  if (Object.values(rates).some((rate) => typeof rate !== "number" || !Number.isFinite(rate) || rate < 0)) {
+    failures.push(`${label}.rates values must be finite nonnegative numbers`);
+    ok = false;
+  }
+  const baseKeys = isRecord(base) ? Object.keys(base).sort() : [];
+  const tierKeys = Object.keys(rates).sort();
+  if (!isRecord(base) || baseKeys.length !== tierKeys.length || baseKeys.some((key, keyIndex) => key !== tierKeys[keyIndex])) {
+    failures.push(`${label}.rates keys must match base rates`);
+    ok = false;
+  }
+  return ok;
+}
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -171,6 +171,14 @@ export type PricingRule = {
     appliesAboveInputTokens: number;
     rates: PricingRule["rates"];
   };
+  /** Time-of-day pricing: top-level `rates` are the peak (list) price; `rates` here apply outside the peak hours. */
+  offPeak?: {
+    /** [start, end) whole UTC hours, ascending and non-adjacent. */
+    peakHoursUtc: Array<[number, number]>;
+    /** When true, Saturday and Sunday (UTC) are off-peak all day. */
+    peakWeekdaysOnly: boolean;
+    rates: PricingRule["rates"];
+  };
 };
 
 export type PricingCatalog = {

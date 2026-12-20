@@ -948,28 +948,11 @@ function PricingRulesPanel(props: { pricing: PricingCatalog; locale: string; tra
               </div>
               <span title={pricingRuleTooltip(rule, locale, translate)}>{translate("pricing.perMillionTokens")}</span>
             </div>
-            <div class="pricing-rate-group">
-              <span class="pricing-rate-group-label">
-                {translate("pricing.baseRates")}
-                {rule.longContext ? ` · ${formatTokenThreshold(rule.longContext.appliesAboveInputTokens, locale, "base")}` : ""}
-              </span>
-              <div class="pricing-rate-grid">
-                {pricingRateEntries(rule).map(({ category, rate }) => (
-                  <UsageMetric
-                    key={category}
-                    label={translate(pricingRateCategories.find((entry) => entry.category === category)?.labelKey ?? "state.unknown")}
-                    value={formatPricingRate(rate, rule.currency, locale)}
-                  />
-                ))}
-              </div>
-            </div>
-            {rule.longContext ? (
-              <div class="pricing-rate-group">
-                <span class="pricing-rate-group-label">
-                  {translate("pricing.longContextRates")} · {formatTokenThreshold(rule.longContext.appliesAboveInputTokens, locale, "long")}
-                </span>
+            {pricingRateTiers(rule, locale, translate).map((tier) => (
+              <div class="pricing-rate-group" key={tier.label}>
+                <span class="pricing-rate-group-label">{tier.label}</span>
                 <div class="pricing-rate-grid">
-                  {pricingRateEntries(rule, rule.longContext.rates).map(({ category, rate }) => (
+                  {pricingRateEntries(rule, tier.rates).map(({ category, rate }) => (
                     <UsageMetric
                       key={category}
                       label={translate(pricingRateCategories.find((entry) => entry.category === category)?.labelKey ?? "state.unknown")}
@@ -978,7 +961,7 @@ function PricingRulesPanel(props: { pricing: PricingCatalog; locale: string; tra
                   ))}
                 </div>
               </div>
-            ) : null}
+            ))}
             <div class="pricing-rule-meta">
               {rule.effectiveFrom || rule.effectiveTo ? (
                 <span>
@@ -1493,6 +1476,34 @@ function pricingRateEntries(
   });
 }
 
+/** The rate tiers a rule shows: base only, base + long context, or peak + off-peak (the catalog never sets both). */
+function pricingRateTiers(rule: PricingRule, locale: string, translate: (key: string) => string): Array<{ label: string; rates: PricingRule["rates"] }> {
+  if (rule.longContext) {
+    const threshold = rule.longContext.appliesAboveInputTokens;
+    return [
+      { label: `${translate("pricing.baseRates")} · ${formatTokenThreshold(threshold, locale, "base")}`, rates: rule.rates },
+      { label: `${translate("pricing.longContextRates")} · ${formatTokenThreshold(threshold, locale, "long")}`, rates: rule.longContext.rates },
+    ];
+  }
+  if (rule.offPeak) {
+    return [
+      { label: `${translate("pricing.peakRates")} · ${formatPeakHours(rule.offPeak, translate)}`, rates: rule.rates },
+      { label: translate("pricing.offPeakRates"), rates: rule.offPeak.rates },
+    ];
+  }
+  return [{ label: translate("pricing.baseRates"), rates: rule.rates }];
+}
+
+function formatPeakHours(offPeak: NonNullable<PricingRule["offPeak"]>, translate: (key: string) => string): string {
+  const hours = offPeak.peakHoursUtc.map(([start, end]) => `${String(start).padStart(2, "0")}–${String(end).padStart(2, "0")}`).join(", ");
+  return `UTC ${hours}${offPeak.peakWeekdaysOnly ? ` · ${translate("pricing.weekdaysOnly")}` : ""}`;
+}
+
+/** Report row height: two badge lines when the rule has a second rate tier. */
+function pricingReportRowHeight(rule: PricingRule): number {
+  return rule.longContext || rule.offPeak ? 44 : 28;
+}
+
 function formatPricingBadge(rule: PricingRule, locale: string, translate: (key: string) => string): [string] | [string, string] {
   const formatLine = (rates: PricingRule["rates"], threshold?: string): string => {
     const parts: string[] = [];
@@ -1509,6 +1520,13 @@ function formatPricingBadge(rule: PricingRule, locale: string, translate: (key: 
     return `${rule.currency}/1M${threshold ? ` · ${threshold}` : ""}${parts.length > 0 ? ` · ${parts.join(" · ")}` : ""}`;
   };
 
+  if (rule.offPeak) {
+    return [
+      // Peak hours go last so a truncated line drops them before the rates.
+      `${formatLine(rule.rates, translate("pricing.peakRates"))} · ${formatPeakHours(rule.offPeak, translate)}`,
+      formatLine(rule.offPeak.rates, translate("pricing.offPeakRates")),
+    ];
+  }
   if (!rule.longContext) {
     return [formatLine(rule.rates)];
   }
@@ -1526,20 +1544,13 @@ function pricingRuleTooltip(rule: PricingRule, locale: string, translate: (key: 
   if (rule.longContext) {
     const long = formatTokenThreshold(rule.longContext.appliesAboveInputTokens, locale, "long");
     lines.push(
-      `${translate("pricing.contextThreshold")}: ${long} (${translate("metric.inputTokens")} + ${translate("pricing.cachedInput")})`,
-      `${translate("pricing.baseRates")} · ${formatTokenThreshold(rule.longContext.appliesAboveInputTokens, locale, "base")}`,
+      `${translate("pricing.contextThreshold")}: ${long} (${translate("pricing.thresholdBasis")})`,
     );
   }
-  lines.push(
-    ...pricingRateEntries(rule).map(({ category, rate }) => {
-      const label = translate(pricingRateCategories.find((entry) => entry.category === category)?.labelKey ?? "state.unknown");
-      return `${label}: ${formatPricingRate(rate, rule.currency, locale)}`;
-    }),
-  );
-  if (rule.longContext) {
+  for (const tier of pricingRateTiers(rule, locale, translate)) {
     lines.push(
-      `${translate("pricing.longContextRates")} · ${formatTokenThreshold(rule.longContext.appliesAboveInputTokens, locale, "long")}`,
-      ...pricingRateEntries(rule, rule.longContext.rates).map(({ category, rate }) => {
+      tier.label,
+      ...pricingRateEntries(rule, tier.rates).map(({ category, rate }) => {
         const label = translate(pricingRateCategories.find((entry) => entry.category === category)?.labelKey ?? "state.unknown");
         return `${label}: ${formatPricingRate(rate, rule.currency, locale)}`;
       }),
@@ -1951,7 +1962,7 @@ function renderDashboardReportPng(options: ReportRenderOptions): string {
   const chartHeightValue = 300;
   const providerHeight = 92 + Math.max(0, options.summary.providerSplit.length - 1) * 28;
   const modelHeight = models.length > 0 ? 44 + models.length * 78 : 0;
-  const pricingHeight = pricingRules.length > 0 ? 44 + pricingRules.reduce((height, rule) => height + (rule.longContext ? 44 : 28), 0) : 0;
+  const pricingHeight = pricingRules.length > 0 ? 44 + pricingRules.reduce((height, rule) => height + pricingReportRowHeight(rule), 0) : 0;
   const sessionHeight = sessions.length > 0 ? 58 + sessions.length * 28 : 0;
   const issueHeight = options.summary.errors.length + options.summary.warnings.length > 0 ? 88 : 0;
   const controlsHeight = 78;
@@ -2239,7 +2250,7 @@ function drawReportModels(report: ReportCanvas, options: ReportRenderOptions, y:
 }
 
 function drawReportPricing(report: ReportCanvas, options: ReportRenderOptions, y: number, width: number, rules: PricingRule[]): number {
-  const height = 44 + rules.reduce((total, rule) => total + (rule.longContext ? 44 : 28), 0);
+  const height = 44 + rules.reduce((total, rule) => total + pricingReportRowHeight(rule), 0);
   drawReportCard(report, report.margin, y, width, height);
   setReportFont(report, 12, 700);
   report.context.fillStyle = report.palette.muted;
@@ -2260,7 +2271,7 @@ function drawReportPricing(report: ReportCanvas, options: ReportRenderOptions, y
       drawClippedTextRight(report, badgeLines[1], report.margin + width - 14, rowY + 26, width - 340);
     }
     report.context.textAlign = "left";
-    rowOffset += rule.longContext ? 44 : 28;
+    rowOffset += pricingReportRowHeight(rule);
   });
   return y + height;
 }

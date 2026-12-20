@@ -243,7 +243,7 @@ test("aggregator keeps long-context pricing per record instead of repricing the 
   const records = ["2026-04-30T12:00:00.000Z", "2026-04-30T12:01:00.000Z"].map(
     (timestamp): UsageRecord => ({
       provider: "codex",
-      model: "gpt-5.6-sol",
+      model: "gpt-5.5",
       sessionId: "same-session",
       startedAt: timestamp,
       observedAt: timestamp,
@@ -257,8 +257,8 @@ test("aggregator keeps long-context pricing per record instead of repricing the 
   );
 
   assert.equal(summary.totals.tokens.input, 400_000);
-  assert.equal(summary.totals.cost?.amount, 1.6);
-  assert.equal(summary.sessions[0]?.cost?.amount, 1.6);
+  assert.equal(summary.totals.cost?.amount, 2);
+  assert.equal(summary.sessions[0]?.cost?.amount, 2);
 });
 
 function records(): UsageRecord[] {

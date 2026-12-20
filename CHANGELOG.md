@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## Pending release
 
+### Added
+
+- 價格表更新到 2026-12-21 的官方價格，新增模型：Claude Fable 5.2、Mythos 5.2、Opus 5.5、Sonnet 5.5、Haiku 5.5（prompt 超過 100,000 tokens 改用較高費率）；GPT-6.3 Astra、GPT-6.2 Astra／Sol、GPT-6.1 Sol／Terra、GPT-6 Sol／Luna；Grok 4.7 與 Grok 4.20 Multi-agent。
+- DeepSeek 支援尖離峰計價：每筆用量依 UTC 時段與星期套用尖峰或離峰價，價格面板列出兩組費率與尖峰時段。DeepSeek 把中國國定假日算離峰，這裡照尖峰計，這幾天的費用略為高估。`deepseek-flash` 等新模型名稱也能對應到價格。
+
+### Changed
+
+- 依官方價格調整歷史費用，重新整理面板後，過去的費用會跟著改變：
+  - GPT-5.6 Sol：2026-08-21 前與 2026-12-01 後恢復 $5／$30（原本全期用促銷價 $4／$20）。官方 changelog 只寫促銷「至少到 11 月 21 日」，12 月 1 日恢復原價依多個第三方價格追蹤站，以 UTC 午夜為界。
+  - GPT-5.6 Terra、Luna：2026-07-30 降價前的用量改用降價前價格（Terra 高 25%，Luna 為 5 倍）。
+  - DeepSeek：2026-08-16 16:00 UTC 起改用尖離峰價，2026-09-10 04:00 UTC 起 Flash 改用 V4.1 Flash 價格（原本全期都用 8 月前的舊價）。9 月起尖峰只算平日：9 月 10 日的公告只講 Flash，現行定價頁的平日限定也涵蓋 Pro 但沒寫起始日，Pro 這裡比照 Flash 從同一時間起算；Pro 價格照現行定價頁不變。
+- 長上下文門檻改用整個 prompt 計算，快取讀取與寫入都算進去（先前只算輸入與快取輸入）。既有模型的費用不受影響，新的 Claude Haiku 5.5 依官方規則這樣分級。
+
 ### Fixed
 
 - 修正 Claude Code 同一回應重複計入：拆成多行的內容區塊、串流快照，以及被複製到其他 session 記錄檔的回應，依 `message.id` 與 `requestId` 只算一次，保留 token 總數最大的那筆，避免用量與成本高估（#10）。

@@ -135,6 +135,17 @@ test("convertPricingCatalog converts rates and currency labels", () => {
           rates: { input: 6, output: 22.5 },
         },
       },
+      {
+        provider: "claude",
+        model: "peak",
+        modelAliases: [],
+        currency: "USD",
+        priceUnit: "per_1m_tokens",
+        sourceUrl: "https://example.com",
+        checkedAt: "2026-07-01T00:00:00.000Z",
+        rates: { input: 2, output: 4 },
+        offPeak: { peakHoursUtc: [[1, 4]], peakWeekdaysOnly: true, rates: { input: 1, output: 2 } },
+      },
     ],
   } as unknown as PricingCatalog;
 
@@ -147,4 +158,7 @@ test("convertPricingCatalog converts rates and currency labels", () => {
   assert.equal(converted.rules[0]?.longContext?.appliesAboveInputTokens, 272_000);
   assert.equal(converted.rules[0]?.longContext?.rates.input, 900);
   assert.equal(converted.rules[0]?.longContext?.rates.output, 3375);
+  assert.equal(converted.rules[1]?.offPeak?.rates.input, 150);
+  assert.equal(converted.rules[1]?.offPeak?.rates.output, 300);
+  assert.deepEqual(converted.rules[1]?.offPeak?.peakHoursUtc, [[1, 4]]);
 });
