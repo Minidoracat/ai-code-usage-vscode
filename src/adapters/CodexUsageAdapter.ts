@@ -1,8 +1,9 @@
 import path from "node:path";
 import type { AdapterImportResult, ImportIssue, SourceKind, SourceMeta, TokenBreakdown, UsageProvider, UsageRecord } from "../domain/types";
 import { JsonUsageAdapter, jsonUsageParserVersion } from "./JsonUsageAdapter";
-import type { UsageFileParseOutcome } from "./JsonUsageAdapter";
-import { streamJsonlLines, tailMatches } from "./jsonlStream";
+import type { UsageFileListResult, UsageFileParseOutcome } from "./JsonUsageAdapter";
+import { isZstdPath, plainPath, streamJsonlLines, tailMatches } from "./jsonlStream";
+import { usageFileNameFilter } from "../services/SourceDetectionService";
 
 const modelContextPaths = ["model", "message.model", "response.model", "payload.model", "payload.collaboration_mode.settings.model"];
 const sessionIdPaths = ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"];
@@ -53,6 +54,18 @@ type CodexTokenCounts = {
 export class CodexUsageAdapter extends JsonUsageAdapter {
   public readonly provider = "codex" as const;
 
+  protected override isUsageFile(name: string): boolean {
+    return usageFileNameFilter("codex")(name);
+  }
+
+  public override async listUsageFiles(options?: { usagePath?: string }): Promise<UsageFileListResult> {
+    const listed = await super.listUsageFiles(options);
+    // Codex publishes one form before removing the other, so both can exist for a moment; the plain file wins, as in Codex.
+    const paths = new Set(listed.files.map((file) => file.filePath));
+    listed.files = listed.files.filter((file) => !isZstdPath(file.filePath) || !paths.has(plainPath(file.filePath)));
+    return listed;
+  }
+
   protected override async readFile(filePath: string, result: AdapterImportResult, readAt: string): Promise<void> {
     if (sourceKind(filePath) !== "jsonl") {
       await super.readFile(filePath, result, readAt);
@@ -66,7 +79,8 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
       return { result: await this.importUsageFile(filePath, readAt) };
     }
 
-    const resume = validateCodexParseState(prior);
+    // A compressed rollout has no usable byte offsets; Codex never appends to it, so it is read whole.
+    const resume = isZstdPath(filePath) ? undefined : validateCodexParseState(prior);
     if (resume && resume.allowIncremental && (await tailMatches(filePath, resume.parsedBytes, resume.tailHash))) {
       const appendedResult = this.emptyResult();
       const state = await this.parseJsonl(filePath, appendedResult, readAt, resume);
@@ -110,7 +124,7 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
           responseIds: resume.context.responseMode ? new Set() : undefined,
         }
       : {
-          sessionId: path.basename(filePath, path.extname(filePath)),
+          sessionId: path.basename(plainPath(filePath), path.extname(plainPath(filePath))),
           models: new Set(),
         };
     const records: PendingCodexRecord[] = [];
@@ -449,7 +463,7 @@ function hasNonZeroTokenUsage(tokens: TokenBreakdown): boolean {
 }
 
 function sourceKind(filePath: string): SourceKind {
-  const extension = path.extname(filePath).toLowerCase();
+  const extension = path.extname(plainPath(filePath)).toLowerCase();
   if (extension === ".jsonl") {
     return "jsonl";
   }

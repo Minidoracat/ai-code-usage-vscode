@@ -68,6 +68,8 @@
 
 在原生 Windows VS Code 中，`~` 會解析為目前 Windows user home，例如 `C:\Users\<user>\.claude\projects` 與 `C:\Users\<user>\.codex\sessions`。
 
+Codex 開啟本機對話紀錄壓縮後（`config.toml` 的 `features.local_thread_store_compression`，Codex 擴充套件設定裡也有這個開關），會把超過一週沒有更新的 session 壓縮成 `.jsonl.zst`。讀取壓縮檔需要 VS Code 1.101 以上；較舊的編輯器會保留壓縮前已匯入的用量，其餘壓縮檔列為無法讀取。
+
 在 Remote SSH 或 WSL 視窗中，extension 會在 remote extension host 執行，並讀取 remote 或 WSL 的 home directory。若你在 remote 環境工作，但想檢視 Windows host 的使用量，請設定 extension host 可讀取的路徑。
 
 ## 成本估算

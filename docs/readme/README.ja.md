@@ -68,6 +68,8 @@ dashboard は次のどちらかの方法で開けます。
 
 ネイティブ Windows VS Code では、`~` は現在の Windows user home に解決されます。例：`C:\Users\<user>\.claude\projects` と `C:\Users\<user>\.codex\sessions`。
 
+Codex でローカル履歴の圧縮を有効にすると（`config.toml` の `features.local_thread_store_compression`、または Codex 拡張機能の設定「ローカルのチャット履歴を圧縮」）、1 週間以上更新されていない session が `.jsonl.zst` に圧縮されます。圧縮ファイルの読み取りには VS Code 1.101 以降が必要です。古いエディターでは圧縮前に取り込んだ使用量を保持し、残りの圧縮ファイルは読み取れないファイルとして表示します。
+
 Remote SSH または WSL のウィンドウでは、extension は remote extension host で実行され、remote または WSL の home directory を読み取ります。remote 環境で作業しながら Windows host の使用量を確認したい場合は、その extension host から読み取れるパスを設定してください。
 
 ## コスト見積もり

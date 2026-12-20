@@ -109,6 +109,10 @@ export function usageFileNameFilter(provider: UsageProvider): (name: string) => 
   if (provider === "grok") {
     return (name) => name === "updates.jsonl" || name === "session.db";
   }
+  if (provider === "codex") {
+    // Codex compresses rollouts older than a week to .jsonl.zst.
+    return (name) => /\.(json|jsonl|jsonl\.zst)$/i.test(name) && !/\.meta\.json$/i.test(name);
+  }
   return (name) => /\.(json|jsonl)$/i.test(name) && !/\.meta\.json$/i.test(name);
 }
 
