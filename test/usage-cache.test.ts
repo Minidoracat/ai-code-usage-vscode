@@ -737,6 +737,13 @@ test("codex listing adds a sibling archived_sessions folder only when it exists"
     await mkdir(path.dirname(staleLive), { recursive: true });
     await writeFile(staleLive, codexTokenCountLine("2026-05-01T00:01:00.000Z", { input: 100, output: 10 }) + "\n", "utf8");
     assert.deepEqual((await adapter.listUsageFiles()).files.map((file) => file.filePath), [archivedFile]);
+
+    // Other exports that merely share a name are different files.
+    const liveExport = path.join(sessions, "usage.json");
+    const archivedExport = path.join(path.dirname(archivedFile), "usage.json");
+    await writeFile(liveExport, "{}\n", "utf8");
+    await writeFile(archivedExport, "{}\n", "utf8");
+    assert.deepEqual((await adapter.listUsageFiles()).files.map((file) => file.filePath).sort(), [archivedExport, archivedFile, liveExport].sort());
   } finally {
     await fixture.dispose();
   }

@@ -86,7 +86,8 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
     // Each folder keeps its own file cap and limit warning, so a large archive cannot crowd out live sessions.
     const archived = await super.listUsageFiles({ usagePath: archivedPath });
     // A rollout archived between the two scans is listed in both folders; only the archived copy still exists.
-    const archivedNames = new Set(archived.files.map((file) => path.basename(plainPath(file.filePath))));
+    // Rollout names carry the thread id, so only they identify the same chat across folders.
+    const archivedNames = new Set(archived.files.map((file) => path.basename(plainPath(file.filePath))).filter((name) => name.startsWith("rollout-")));
     listed.files = [...listed.files.filter((file) => !archivedNames.has(path.basename(plainPath(file.filePath)))), ...archived.files];
     listed.errors.push(...archived.errors);
     listed.sourceMeta.push(...archived.sourceMeta);
