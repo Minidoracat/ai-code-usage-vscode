@@ -22,6 +22,8 @@ out/test/**
 tsconfig.json
 **/*.map
 PLAN.md
+# Local scratch output (screenshots, previews); git-ignored but vsce does not read .gitignore.
+temp/**
 AGENTS.md
 CLAUDE.md
 .gitignore
