@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { PricingCatalog, PricingRule, UsageRecord } from "../src/domain/types";
-import { PricingService, validatePricingMetadata } from "../src/services/PricingService";
+import { findPricingRule, PricingService, validatePricingMetadata } from "../src/services/PricingService";
 
 const inPromo = "2026-10-01T00:00:00.000Z";
 
@@ -413,8 +413,10 @@ test("DeepSeek prices each record at the peak or off-peak rate of its window", a
     // Pro keeps its August price after Sep 10 (pricing page), not the Flash price news260910 mentions.
     ["deepseek-v4-pro", "2026-12-15T02:00:00.000Z", 1.32],
     ["deepseek-v4-pro", "2026-12-19T02:00:00.000Z", 0.66],
+    ["deepseek-v4-flash", "2026-09-14T01:00:00.000Z", 0.3], // legacy name DeepSeek still accepts
   ] as const) {
-    for (const provider of ["claude", "pi"] as const) {
+    // One set of rules under `claude` prices DeepSeek for Claude Code, Codex and pi (#20).
+    for (const provider of ["claude", "codex", "pi"] as const) {
       const estimate = pricing.estimate(record(provider, model, { input: 1_000_000 }, timestamp));
       assert.equal(estimate.available && estimate.cost.amount, amount, `${provider} ${model} ${timestamp}`);
     }
@@ -426,6 +428,40 @@ test("DeepSeek prices each record at the peak or off-peak rate of its window", a
   const readTimeOnly = { ...record("claude", "deepseek-v4-flash", { input: 1_000_000 }, "2026-12-19T02:00:00.000Z"), startedAt: undefined };
   const readTime = pricing.estimate(readTimeOnly);
   assert.equal(readTime.available && readTime.cost.amount, 0.3, "read time is not a usage time: peak");
+});
+
+test("DeepSeek prices cache hits once whether the source reports cachedInput or cacheRead", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  const tuesdayPeak = "2026-12-15T02:00:00.000Z";
+  const tuesdayOffPeak = "2026-12-15T05:00:00.000Z";
+  // Codex subtracts cached tokens from input; pi reports them as cacheRead.
+  const codexPeak = pricing.estimate(record("codex", "deepseek-flash", { input: 1_000_000, cachedInput: 1_000_000, output: 1_000_000 }, tuesdayPeak));
+  const codexOffPeak = pricing.estimate(record("codex", "deepseek-flash", { input: 1_000_000, cachedInput: 1_000_000, output: 1_000_000 }, tuesdayOffPeak));
+  const pi = pricing.estimate(record("pi", "deepseek-flash", { input: 1_000_000, cacheRead: 1_000_000, output: 1_000_000 }, tuesdayPeak));
+
+  assert.equal(codexPeak.available && codexPeak.cost.amount, 1.506); // 0.3 + 0.006 + 1.2
+  assert.equal(codexOffPeak.available && codexOffPeak.cost.amount, 0.753);
+  assert.equal(pi.available && pi.cost.amount, 1.506);
+});
+
+test("a source's own rule beats the shared DeepSeek rules, and only DeepSeek borrows across Codex", async () => {
+  const base = await srcCatalog();
+  const sol = base.rules.find((rule) => rule.model === "gpt-5.5")!;
+  const withCodexDeepSeek: PricingCatalog = {
+    ...base,
+    rules: [...base.rules, { ...sol, model: "deepseek-flash", modelAliases: [], rates: { input: 9, output: 9 }, longContext: undefined }],
+  };
+  const at = "2026-12-15T02:00:00.000Z";
+  const own = new PricingService(withCodexDeepSeek);
+  const codexOwn = own.estimate(record("codex", "deepseek-flash", { input: 1_000_000 }, at));
+  const piShared = own.estimate(record("pi", "deepseek-flash", { input: 1_000_000 }, at));
+  assert.equal(codexOwn.available && codexOwn.cost.amount, 9);
+  assert.equal(piShared.available && piShared.cost.amount, 0.3);
+
+  const shared = new PricingService(base);
+  assert.equal(shared.estimate(record("codex", "claude-opus-5", { input: 1_000_000 })).available, false);
+  // Model cards look rules up through findPricingRule, not PricingService.
+  assert.equal(findPricingRule(base.rules, "codex", "deepseek-flash", new Date(at))?.rates.input, 0.3);
 });
 
 test("Claude Haiku 5.5 tiers on the whole prompt, cache reads and writes included", async () => {
