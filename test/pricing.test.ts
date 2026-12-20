@@ -397,6 +397,53 @@ test("GPT-5.6 Sol, Terra and Luna price each record by the window it falls in", 
   }
 });
 
+test("Codex cache writes use the 30-minute write rate on GPT-5.6 and later", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  for (const [model, timestamp, amount] of [
+    ["gpt-5.6-sol", "2026-08-20T12:00:00.000Z", 0.625],
+    ["gpt-5.6-sol", inPromo, 0.5],
+    ["gpt-5.6-sol", "2026-12-10T00:00:00.000Z", 0.625],
+    ["gpt-5.6-terra", "2026-07-29T12:00:00.000Z", 0.3125],
+    ["gpt-5.6-luna", "2026-12-10T00:00:00.000Z", 0.025],
+    ["gpt-6.3-astra", "2026-12-10T00:00:00.000Z", 1],
+    ["gpt-6-luna", "2026-12-10T00:00:00.000Z", 0.0125],
+  ] as const) {
+    const estimate = pricing.estimate(record("codex", model, { cacheWrite30m: 100_000 }, timestamp));
+    assert.equal(estimate.available && estimate.cost.amount, amount, `${model} ${timestamp}`);
+  }
+  // OpenAI's prompt-caching example: ordinary input, cached reads and 30m writes, each at its own rate.
+  const mixed = pricing.estimate(record("codex", "gpt-6.1-terra", { input: 1_000, cachedInput: 4_000, cacheWrite30m: 7_000 }, inPromo));
+  assert.equal(mixed.available && mixed.cost.amount, 0.00995);
+});
+
+test("Codex cache writes on rules without a write rate are priced as input", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  for (const [model, timestamp] of [
+    ["gpt-5.5", inPromo],
+    ["gpt-5.4-mini", inPromo],
+    // DeepSeek bills writes as cache-miss input, peak and off-peak alike.
+    ["deepseek-v4-pro", "2026-12-15T02:00:00.000Z"],
+    ["deepseek-v4-pro", "2026-12-15T05:00:00.000Z"],
+  ] as const) {
+    const write = pricing.estimate(record("codex", model, { cacheWrite30m: 100_000 }, timestamp));
+    const input = pricing.estimate(record("codex", model, { input: 100_000 }, timestamp));
+    assert.equal(input.available, true, `${model} ${timestamp}`);
+    assert.deepEqual(write, input, `${model} ${timestamp}`);
+  }
+});
+
+test("Codex cache writes count toward the long-context threshold", async () => {
+  const pricing = new PricingService(await srcCatalog());
+  const boundary = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 100_000, cacheWrite30m: 172_000 }, inPromo));
+  const above = pricing.estimate(record("codex", "gpt-5.6-sol", { input: 100_000, cacheWrite30m: 172_001 }, inPromo));
+  // The input-rate fallback follows the tier too.
+  const fallbackLong = pricing.estimate(record("codex", "gpt-5.5", { input: 200_000, cacheWrite30m: 100_000 }, inPromo));
+
+  assert.equal(boundary.available && boundary.cost.amount, 1.26);
+  assert.equal(above.available && above.cost.amount, 2.52001);
+  assert.equal(fallbackLong.available && fallbackLong.cost.amount, 3);
+});
+
 test("DeepSeek prices each record at the peak or off-peak rate of its window", async () => {
   const pricing = new PricingService(await srcCatalog());
   for (const [model, timestamp, amount] of [

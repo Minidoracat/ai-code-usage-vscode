@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- 價格表更新到 2026-12-21 的官方價格，新增模型：Claude Fable 5.2、Mythos 5.2、Opus 5.5、Sonnet 5.5、Haiku 5.5（prompt 超過 100,000 tokens 改用較高費率）；GPT-6.3 Astra、GPT-6.2 Astra／Sol、GPT-6.1 Sol／Terra、GPT-6 Sol／Luna；Grok 4.7 與 Grok 4.20 Multi-agent。
+- 價格表更新到 2026-12-21 的官方價格，新增模型：Claude Fable 5.2、Mythos 5.2、Opus 5.5、Sonnet 5.5、Haiku 5.5（prompt 超過 100,000 tokens 改用較高費率）；GPT-6.3 Astra、GPT-6.2 Astra／Sol、GPT-6.1 Sol／Terra、GPT-6 Sol／Luna；Grok 4.7 與 Grok 4.20 Multi-agent。GPT-5.6 以後的模型新增 30 分鐘快取寫入價（輸入價的 1.25 倍）；GPT-5.6 降價前與促銷期的寫入價官方沒有列出，依同一倍率推算。
 - DeepSeek 支援尖離峰計價：每筆用量依 UTC 時段與星期套用尖峰或離峰價，價格面板列出兩組費率與尖峰時段。DeepSeek 把中國國定假日算離峰，這裡照尖峰計，這幾天的費用略為高估。`deepseek-flash` 等新模型名稱也能對應到價格。
 - Codex 接 DeepSeek（Responses API）的用量會估價：`deepseek-flash`、`deepseek-v4-pro` 與舊模型名稱沿用 DeepSeek 的尖離峰價格。Codex 的 Alpha Search 在這個接法下呼叫 DeepSeek 獨立的 Search／Fetch API，按成功請求次數另外計費，不在 token 用量裡，面板不估這部分（#20）。
 
@@ -24,7 +24,8 @@ All notable changes to this project will be documented in this file.
 - 修正 Claude Code 同一回應重複計入：拆成多行的內容區塊、串流快照，以及被複製到其他 session 記錄檔的回應，依 `message.id` 與 `requestId` 只算一次，保留 token 總數最大的那筆，避免用量與成本高估（#10）。
 - 修正 Codex `token_usage_record` 與 `token_count` 重複計入：保留新格式出現前的舊格式歷史，之後只採用單次回應用量；`codex fork` 複製到新記錄檔的父對話用量不再重算，子代理記錄檔的 `token_usage_record` 仍歸在自己的 session（#10）。
 - 修正 Codex 壓縮成 `.jsonl.zst` 的對話紀錄讀不到、歷史用量從面板消失：Codex 開啟本機對話紀錄壓縮（`features.local_thread_store_compression`，Codex 擴充套件設定裡也有開關）後，會壓縮超過一週沒有更新的紀錄。同一份紀錄壓縮前後只算一次；讀壓縮檔需要 VS Code 1.101 以上，較舊的編輯器會保留壓縮前已匯入的用量，其餘壓縮檔在問題清單顯示 `file_unreadable`（#15）。
-- 解析器版本更新為 `local-json-v7-dedupe-key`，升級後自動從原始記錄檔重建快取，不需手動刪除先前高估的結果。
+- 修正 Codex 的快取寫入被當成一般輸入計價：Codex 紀錄的 `cache_write_input_tokens` 改計入「快取建立」，不再算在輸入裡。GPT-5.6 以後照官方 30 分鐘寫入價（輸入價的 1.25 倍）計算，成本會上升；更早的模型沒有寫入費，照輸入價計算。面板上 Codex 的輸入會變少、快取建立會變多，總 token 數不變。Codex 不記錄快取保存時間，12 小時寫入（輸入價的 2.5 倍）會低估；沒有這個欄位的舊版 Codex 紀錄，快取寫入仍算在輸入裡（#16）。
+- 解析器版本更新為 `local-json-v8-codex-cache-write`，升級後自動從原始記錄檔重建快取，不需手動刪除先前算錯的結果。
 
 ## 0.1.9 - 2026-09-07
 
