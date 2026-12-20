@@ -234,6 +234,11 @@ test("the zstd header's declared size is read for every field width", () => {
     assert.equal(zstdContentSize(zlib.zstdCompressSync(Buffer.alloc(size, "a"))), size, `${size} bytes`);
   }
   assert.equal(zstdContentSize(Buffer.from("not zstd")), undefined);
+  // A file cut inside the header must still count as truncated, not as "no size declared".
+  const frame = zlib.zstdCompressSync(Buffer.alloc(160_000, "a"));
+  for (const length of [1, 3, 5, 6]) {
+    assert.equal(zstdContentSize(frame.subarray(0, length)), Number.POSITIVE_INFINITY, `${length}-byte header`);
+  }
 });
 
 test("detection finds a fully compressed Codex tree, and other providers still ignore .zst", async () => {

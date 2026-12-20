@@ -137,17 +137,26 @@ export async function tailMatches(filePath: string, parsedBytes: number, tailHas
   }
 }
 
-/** Decoded size the first zstd frame declares in its header, if it declares one (Codex always does). */
+/**
+ * Decoded size the first zstd frame declares in its header (Codex always declares one).
+ * Infinity when the header itself is cut off; undefined when no size is declared or the bytes are not zstd, which the decoder rejects.
+ */
 export function zstdContentSize(header: Buffer): number | undefined {
-  if (header.length < 6 || header.readUInt32LE(0) !== 0xfd2fb528) {
+  if (header.length >= 4 && header.readUInt32LE(0) !== 0xfd2fb528) {
     return undefined;
+  }
+  if (header.length < 6) {
+    return Number.POSITIVE_INFINITY; // shorter than the smallest frame header
   }
   const descriptor = header[4] ?? 0;
   const singleSegment = (descriptor >> 5) & 1;
   const fieldBytes = [singleSegment, 2, 4, 8][descriptor >> 6] ?? 0;
   const offset = 5 + (singleSegment ? 0 : 1) + ([0, 1, 2, 4][descriptor & 3] ?? 0);
-  if (fieldBytes === 0 || header.length < offset + fieldBytes) {
+  if (fieldBytes === 0) {
     return undefined;
+  }
+  if (header.length < offset + fieldBytes) {
+    return Number.POSITIVE_INFINITY;
   }
   if (fieldBytes === 1) {
     return header[offset];
