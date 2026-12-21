@@ -1,4 +1,4 @@
-import { addCost, roundCurrency, tokenTotal } from "../domain/math";
+import { addCost, promptTokens, roundCurrency, tokenTotal } from "../domain/math";
 import type { CostEstimate, PricingCatalog, PricingRule, UsageCost, UsageRecord } from "../domain/types";
 
 export class PricingService {
@@ -76,6 +76,7 @@ export class PricingService {
       tokens.cacheRead = (tokens.cacheRead ?? 0) + tokens.cachedInput;
       delete tokens.cachedInput;
     }
+    // Long-context tiers count the whole prompt, cache reads and writes included.
     const rates = rule.longContext
       ? promptTokens(tokens) > rule.longContext.appliesAboveInputTokens
         ? rule.longContext.rates
@@ -229,18 +230,6 @@ export function validatePricingMetadata(catalog: PricingCatalog): { ok: true } |
   }
 
   return { ok: true };
-}
-
-/** Long-context tiers count the whole prompt, cache reads and writes included. */
-function promptTokens(tokens: UsageRecord["tokens"]): number {
-  return (
-    (tokens.input ?? 0) +
-    (tokens.cachedInput ?? 0) +
-    (tokens.cacheRead ?? 0) +
-    (tokens.cacheWrite5m ?? 0) +
-    (tokens.cacheWrite1h ?? 0) +
-    (tokens.cacheWrite30m ?? 0)
-  );
 }
 
 // shortcut: weekday and hour are read in UTC and public holidays are not modelled (DeepSeek bills

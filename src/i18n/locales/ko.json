@@ -58,7 +58,6 @@
   "metric.messages": "메시지 수",
   "metric.costPerMessage": "메시지당 비용",
   "metric.tokensPerMessage": "메시지당 Token",
-  "metric.cacheRatio": "캐시 비율",
   "section.providers": "제공자",
   "section.summary": "요약",
   "section.models": "모델 사용량",

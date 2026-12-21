@@ -58,7 +58,6 @@
   "metric.messages": "Messages",
   "metric.costPerMessage": "Cost/msg",
   "metric.tokensPerMessage": "Tokens/msg",
-  "metric.cacheRatio": "Cache ratio",
   "section.providers": "Providers",
   "section.summary": "Summary",
   "section.models": "Model usage",

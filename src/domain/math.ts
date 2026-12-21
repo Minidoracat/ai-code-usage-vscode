@@ -33,6 +33,24 @@ export function addCost(a: UsageCost | undefined, b: UsageCost | undefined): Usa
   };
 }
 
+/** The whole prompt: uncached input plus cache reads and writes, summed over the normalized token categories. */
+export function promptTokens(tokens: TokenBreakdown): number {
+  return (
+    (tokens.input ?? 0) +
+    (tokens.cachedInput ?? 0) +
+    (tokens.cacheRead ?? 0) +
+    (tokens.cacheWrite5m ?? 0) +
+    (tokens.cacheWrite1h ?? 0) +
+    (tokens.cacheWrite30m ?? 0)
+  );
+}
+
+/** Share of the prompt read from cache, as Anthropic and OpenAI count it; undefined when there was no input. */
+export function cacheHitRate(tokens: TokenBreakdown): number | undefined {
+  const prompt = promptTokens(tokens);
+  return prompt > 0 ? ((tokens.cacheRead ?? 0) + (tokens.cachedInput ?? 0)) / prompt : undefined;
+}
+
 export function tokenTotal(tokens: TokenBreakdown): number {
   return Object.values(tokens).reduce((total, value) => total + (typeof value === "number" ? value : 0), 0);
 }
