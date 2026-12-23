@@ -530,8 +530,8 @@ test("Codex adapter imports cumulative token counts as deltas", async () => {
 const uuidAt = (time: string) => `${time}-7000-8000-${"0".repeat(12)}`;
 const forkParentId = uuidAt("00000000-1000");
 const forkChildId = uuidAt("00000000-4000");
-const forkMeta = (timestamp: string, id: string, forkedFrom?: string, cliVersion?: string) =>
-  JSON.stringify({ timestamp, type: "session_meta", payload: { id, forked_from_id: forkedFrom, cli_version: cliVersion } });
+const forkMeta = (timestamp: string, id: string, forkedFrom?: string) =>
+  JSON.stringify({ timestamp, type: "session_meta", payload: { id, forked_from_id: forkedFrom } });
 const forkTurn = (timestamp: string, turnId: string) => JSON.stringify({ timestamp, type: "event_msg", payload: { type: "task_started", turn_id: turnId } });
 const forkTotal = (timestamp: string, total: number, last: number) =>
   JSON.stringify({
@@ -628,8 +628,12 @@ test("Codex adapter ignores the parent's total repeated when a fork's first requ
     await writeFile(
       path.join(dir, "rollout.jsonl"),
       [
-        forkMeta("2026-05-01T00:00:10.000Z", forkChildId, forkParentId, "0.180.0"),
-        forkTurn("2026-05-01T00:00:15.000Z", uuidAt("00000000-5000")),
+        forkMeta("2026-05-01T00:00:10.000Z", forkChildId, forkParentId),
+        JSON.stringify({
+          timestamp: "2026-05-01T00:00:15.000Z",
+          type: "turn_context",
+          payload: { turn_id: uuidAt("00000000-5000"), root_turn_id: uuidAt("00000000-5000"), model: "gpt-5.5" },
+        }),
         forkTotal("2026-05-01T00:00:15.500Z", 300, 200),
         record("resp-child", 30),
         forkTotal("2026-05-01T00:00:20.000Z", 330, 30),

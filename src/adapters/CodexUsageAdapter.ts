@@ -10,11 +10,10 @@ const modelContextPaths = ["model", "message.model", "response.model", "payload.
 const sessionIdPaths = ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"];
 // UUIDv7 ids start with their creation time, so the first 13 characters compare chronologically.
 const timeOrderedIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7/;
-// Codex before 0.100 has no turn ids, but writes a fork's copied events in one burst (0-1 ms apart in samples).
+// Until a turn id shows up (never, before Codex 0.100) only timing tells copied events, which Codex writes in one
+// burst (0-1 ms apart in samples), from the fork's own.
 // shortcut: misreads a copy that stalls longer, or a fork's own response this fast; compare with the parent file if that shows up.
 const copiedEventMaxGapMs = 200;
-// Codex 0.153+ writes a token_usage_record per response.
-const usageRecordVersionPattern = /^(?:0\.(?:15[3-9]|1[6-9]\d|[2-9]\d\d)|[1-9]\d*\.\d+)\./;
 
 type CodexFileContext = {
   /** The file's own thread: the id of its first session_meta. */
@@ -356,10 +355,6 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
         return;
       }
       context.threadId ??= metaThreadId;
-      if (context.forked && usageRecordVersionPattern.test(firstString(object, ["payload.cli_version"]) ?? "")) {
-        // Its token_counts before the first record are copies, or the parent's total repeated after a failed request.
-        context.responseIds ??= new Set();
-      }
     } else if (context.forked) {
       const turnId = firstString(object, ["payload.turn_id"]);
       if (context.threadId && turnId && timeOrderedIdPattern.test(turnId) && timeOrderedIdPattern.test(context.threadId)) {
@@ -368,6 +363,11 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
       } else if (typeof context.copied === "number") {
         const at = Date.parse(firstString(object, ["timestamp"]) ?? "");
         context.copied = at - context.copied < copiedEventMaxGapMs ? at : undefined;
+      }
+      if (object["type"] === "turn_context" && context.copied === undefined && firstString(object, ["payload.root_turn_id"])) {
+        // Codex 0.153+ writes this field along with a token_usage_record per response, so a token_count without one
+        // only repeats the parent's total after a failed request.
+        context.responseIds ??= new Set();
       }
     }
     // token_usage_record's payload.session_id is the root thread, which would fold subagent rollouts into it.
