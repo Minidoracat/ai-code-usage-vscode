@@ -225,7 +225,7 @@
     "@types/node": "^24.0.0",
     "@types/sql.js": "^1.4.11",
     "@types/vscode": "^1.90.0",
-    "@vscode/vsce": "^3.6.4",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.0",
     "preact": "^10.29.1",
     "sql.js": "^1.14.2",
@@ -234,9 +234,7 @@
   },
   "overrides": {
     "@vscode/vsce": {
-      "glob": "^15.0.9",
-      "minimatch": "^11.0.19",
-      "css-what": "^8.1.0"
+      "minimatch": "^11.0.19"
     }
   }
 }
