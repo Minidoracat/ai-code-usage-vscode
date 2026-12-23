@@ -1,5 +1,5 @@
 {
-  "checkedAt": "2026-12-21T00:00:00.000Z",
+  "checkedAt": "2026-12-24T00:00:00.000Z",
   "sourceUrls": [
     "https://developers.openai.com/codex/pricing",
     "https://developers.openai.com/api/docs/pricing",
@@ -618,6 +618,28 @@
     },
     {
       "provider": "claude",
+      "model": "claude-opus-5-6",
+      "modelAliases": [
+        "Claude Opus 5.6",
+        "claude-opus-5-6",
+        "claude-opus-5.6",
+        "claude-opus-5-6[1m]",
+        "claude-opus-5.6[1m]"
+      ],
+      "currency": "USD",
+      "priceUnit": "per_1m_tokens",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "checkedAt": "2026-12-24T00:00:00.000Z",
+      "rates": {
+        "input": 4,
+        "output": 20,
+        "cacheWrite5m": 5,
+        "cacheWrite1h": 8,
+        "cacheRead": 0.2
+      }
+    },
+    {
+      "provider": "claude",
       "model": "claude-opus-5-5",
       "modelAliases": [
         "Claude Opus 5.5",
@@ -710,6 +732,28 @@
         "cacheWrite5m": 18.75,
         "cacheWrite1h": 30,
         "cacheRead": 1.5
+      }
+    },
+    {
+      "provider": "claude",
+      "model": "claude-sonnet-5-6",
+      "modelAliases": [
+        "Claude Sonnet 5.6",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5.6",
+        "claude-sonnet-5-6[1m]",
+        "claude-sonnet-5.6[1m]"
+      ],
+      "currency": "USD",
+      "priceUnit": "per_1m_tokens",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "checkedAt": "2026-12-24T00:00:00.000Z",
+      "rates": {
+        "input": 2,
+        "output": 10,
+        "cacheWrite5m": 2.5,
+        "cacheWrite1h": 4,
+        "cacheRead": 0.1
       }
     },
     {
