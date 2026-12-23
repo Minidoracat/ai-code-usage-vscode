@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -105,6 +105,38 @@ test("Claude adapter imports Claude Code transcript usage rows", async () => {
     assert.equal(result.records[0]?.tokens.cacheWrite5m, 200);
     assert.equal(result.records[0]?.tokens.cacheRead, 50);
     assert.equal(result.records[0]?.tokens.output, 300);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Claude adapter ignores the session cost total Claude Code appends", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-claude-cost-state-"));
+  try {
+    await writeFile(
+      path.join(dir, "session.jsonl"),
+      [
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-04-30T08:01:00.000Z",
+          sessionId: "fixture-claude-session",
+          requestId: "req-1",
+          message: { id: "msg-1", model: "claude-sonnet-4-6", usage: { input_tokens: 1000, output_tokens: 300 } },
+        }),
+        JSON.stringify({
+          type: "cost-state",
+          sessionId: "fixture-claude-session",
+          totalCostUSD: 0.0075,
+          modelUsage: { "claude-sonnet-4-6": { inputTokens: 1000, outputTokens: 300, costUSD: 0.0075 } },
+        }),
+      ].join("\n"),
+    );
+
+    const result = await new ClaudeUsageAdapter(dir).importUsage();
+
+    assert.deepEqual(result.warnings, []);
+    assert.equal(result.records.length, 1);
+    assert.equal(result.records[0]?.cost, undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -489,6 +521,147 @@ test("Codex adapter imports cumulative token counts as deltas", async () => {
 
     assert.equal(result.records.length, 2);
     assert.deepEqual(totals, { input: 90, cachedInput: 60, output: 15 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// UUIDv7 thread and turn ids: only the leading creation time matters.
+const uuidAt = (time: string) => `${time}-7000-8000-${"0".repeat(12)}`;
+const forkParentId = uuidAt("00000000-1000");
+const forkChildId = uuidAt("00000000-4000");
+const forkMeta = (timestamp: string, id: string, forkedFrom?: string) =>
+  JSON.stringify({ timestamp, type: "session_meta", payload: { id, forked_from_id: forkedFrom } });
+const forkTurn = (timestamp: string, turnId: string) => JSON.stringify({ timestamp, type: "event_msg", payload: { type: "task_started", turn_id: turnId } });
+const forkTotal = (timestamp: string, total: number, last: number) =>
+  JSON.stringify({
+    timestamp,
+    type: "event_msg",
+    payload: { type: "token_count", info: { total_token_usage: { input_tokens: total, output_tokens: 0 }, last_token_usage: { input_tokens: last, output_tokens: 0 } } },
+  });
+
+test("Codex adapter skips token counts a fork copied from its parent", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-codex-fork-copy-"));
+  try {
+    const copiedAt = "2026-05-01T00:00:10.000Z";
+    const fileName = (id: string) => `rollout-2026-05-01T00-00-10-${id}.jsonl`;
+    // Codex 0.100+: turn ids decide, however fast the fork's own turn follows the copy.
+    await writeFile(
+      path.join(dir, fileName(forkChildId)),
+      [
+        forkMeta(copiedAt, forkChildId, forkParentId),
+        forkMeta(copiedAt, forkParentId),
+        forkTurn(copiedAt, uuidAt("00000000-2000")),
+        // A slow disk may stall the copy; the turn id still tells whose usage this is.
+        forkTotal("2026-05-01T00:00:10.300Z", 100, 100),
+        forkTurn("2026-05-01T00:00:10.300Z", uuidAt("00000000-3000")),
+        forkTotal("2026-05-01T00:00:10.300Z", 300, 200),
+        forkTurn("2026-05-01T00:00:10.305Z", uuidAt("00000000-5000")),
+        forkTotal("2026-05-01T00:00:10.330Z", 330, 30),
+        forkTotal("2026-05-01T00:00:12.000Z", 335, 5),
+      ].join("\n"),
+    );
+    // Codex before 0.100: no turn ids and possibly no forked_from_id.
+    const legacyId = uuidAt("00000000-6000");
+    await writeFile(
+      path.join(dir, fileName(legacyId)),
+      [
+        forkMeta(copiedAt, legacyId),
+        forkMeta(copiedAt, forkParentId),
+        forkTotal(copiedAt, 100, 100),
+        forkTotal("2026-05-01T00:00:10.001Z", 300, 200),
+        forkTotal("2026-05-01T00:00:15.000Z", 300, 200),
+        forkTotal("2026-05-01T00:00:15.001Z", 340, 40),
+      ].join("\n"),
+    );
+
+    // A subagent forked with only the parent's last turns: no parent session_meta, and the first turn's start is cut off.
+    const subagentId = uuidAt("00000000-7000");
+    await writeFile(
+      path.join(dir, fileName(subagentId)),
+      [
+        forkMeta(copiedAt, subagentId, forkParentId),
+        forkTotal(copiedAt, 300, 200),
+        forkTurn(copiedAt, uuidAt("00000000-3000")),
+        forkTurn(copiedAt, uuidAt("00000000-8000")),
+        forkTotal("2026-05-01T00:00:11.000Z", 350, 50),
+      ].join("\n"),
+    );
+
+    const adapter = new CodexUsageAdapter(dir);
+    const result = await adapter.importUsage();
+    const inputs = (sessionId: string) => result.records.filter((record) => record.sessionId === sessionId).map((record) => record.tokens.input);
+
+    assert.deepEqual(inputs(forkChildId), [30, 5]);
+    assert.deepEqual(inputs(legacyId), [40]);
+    assert.deepEqual(inputs(subagentId), [50]);
+    assert.equal(result.records.length, 4);
+
+    // The panel can refresh while Codex is still writing the copy.
+    for (const id of [forkChildId, legacyId, subagentId]) {
+      const lines = (await readFile(path.join(dir, fileName(id)), "utf8")).split("\n");
+      const growing = path.join(dir, `growing-${id}.jsonl`);
+      const appended: number[] = [];
+      let state: unknown;
+      for (const line of lines) {
+        await appendFile(growing, `${line}\n`);
+        const step = await adapter.importUsageFileWithState(growing, state && JSON.parse(JSON.stringify(state)));
+        appended.push(...step.result.records.map((record) => record.tokens.input ?? 0));
+        state = step.state;
+      }
+      assert.deepEqual(appended, inputs(id));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Codex adapter ignores the parent's total repeated when a fork's first request fails", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-codex-fork-limit-"));
+  try {
+    const record = (responseId: string, input: number) =>
+      JSON.stringify({
+        timestamp: "2026-05-01T00:00:20.000Z",
+        type: "token_usage_record",
+        payload: { response_id: responseId, thread_id: forkChildId, usage: { input_tokens: input, output_tokens: 0 } },
+      });
+    await writeFile(
+      path.join(dir, "rollout.jsonl"),
+      [
+        forkMeta("2026-05-01T00:00:10.000Z", forkChildId, forkParentId),
+        JSON.stringify({
+          timestamp: "2026-05-01T00:00:15.000Z",
+          type: "turn_context",
+          payload: { turn_id: uuidAt("00000000-5000"), root_turn_id: uuidAt("00000000-5000"), model: "gpt-5.5" },
+        }),
+        forkTotal("2026-05-01T00:00:15.500Z", 300, 200),
+        record("resp-child", 30),
+        forkTotal("2026-05-01T00:00:20.000Z", 330, 30),
+      ].join("\n"),
+    );
+
+    const result = await new CodexUsageAdapter(dir).importUsage();
+
+    assert.deepEqual(result.records.map((entry) => entry.tokens.input), [30]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Codex adapter leaves the parent's total out of a fork that references its history", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ai-code-usage-codex-fork-reference-"));
+  try {
+    const filePath = path.join(dir, `rollout-2026-05-01T00-00-10-${forkChildId}.jsonl`);
+    const adapter = new CodexUsageAdapter(dir);
+    // The panel can cache a fresh fork before its first response arrives.
+    await writeFile(filePath, `${forkMeta("2026-05-01T00:00:10.000Z", forkChildId, forkParentId)}\n`);
+    const { state } = await adapter.importUsageFileWithState(filePath);
+    await appendFile(filePath, `${forkTotal("2026-05-01T00:00:15.000Z", 330, 30)}\n${forkTotal("2026-05-01T00:00:20.000Z", 380, 50)}\n`);
+    const appended = await adapter.importUsageFileWithState(filePath, JSON.parse(JSON.stringify(state)));
+
+    assert.equal(appended.appended, true);
+    assert.deepEqual(appended.result.records.map((record) => record.tokens.input), [30, 50]);
+    assert.deepEqual((await adapter.importUsage()).records.map((record) => record.tokens.input), [30, 50]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

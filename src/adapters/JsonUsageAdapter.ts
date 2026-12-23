@@ -15,7 +15,7 @@ import { streamJsonlLines } from "./jsonlStream";
 
 // Bump whenever parsing or diagnostic semantics change so stale caches (and
 // their persisted warnings) invalidate automatically on upgrade.
-export const jsonUsageParserVersion = "local-json-v8-codex-cache-write";
+export const jsonUsageParserVersion = "local-json-v9-codex-fork-cost-state";
 const maxDirectoryDepth = 6;
 const maxFilesPerSource = 10_000;
 const directoryReadConcurrency = 8;
@@ -340,6 +340,10 @@ export abstract class JsonUsageAdapter implements UsageAdapter {
     const object = asObject(row);
     if (!object) {
       result.warnings.push(issue("warning", "record_not_object", "Usage record is not an object.", filePath, this.provider, line));
+      return false;
+    }
+    // Claude Code 2.1.246+ appends the session's running cost, which the message rows already account for.
+    if (object["type"] === "cost-state") {
       return false;
     }
 

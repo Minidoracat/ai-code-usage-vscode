@@ -8,15 +8,26 @@ import { codexArchivedSessionsPath, usageFileNameFilter } from "../services/Sour
 
 const modelContextPaths = ["model", "message.model", "response.model", "payload.model", "payload.collaboration_mode.settings.model"];
 const sessionIdPaths = ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"];
-const threadIdPattern = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
+// UUIDv7 ids start with their creation time, so the first 13 characters compare chronologically.
+const timeOrderedIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7/;
+// Until a turn id shows up (never, before Codex 0.100) only timing tells copied events, which Codex writes in one
+// burst (0-1 ms apart in samples), from the fork's own.
+// shortcut: misreads a copy that stalls longer, or a fork's own response this fast; compare with the parent file if that shows up.
+const copiedEventMaxGapMs = 200;
 
 type CodexFileContext = {
+  /** The file's own thread: the id of its first session_meta. */
+  threadId?: string;
   sessionId: string;
   currentModel?: string;
   models: Set<string>;
   lastTotalUsage?: CodexTokenCounts;
   /** Present once the file switched to token_usage_record; ids seen in this parse pass. */
   responseIds?: Set<string>;
+  /** The thread was forked, so its cumulative total may start from the parent's. */
+  forked?: boolean;
+  /** Set while reading events copied from the parent: `true` once a turn id proves it, until then the latest event's time. */
+  copied?: true | number;
 };
 
 /**
@@ -24,9 +35,9 @@ type CodexFileContext = {
  * usage cache so a grown file only has its appended tail parsed. The context
  * carries everything line-order-dependent: the model set (for end-of-file
  * model backfill), the session id, the running total_token_usage needed for
- * delta computation, and whether the file switched to per-response
- * token_usage_record lines (Codex writes one per response, so the ids
- * themselves are not persisted).
+ * delta computation, where a forked thread's own usage starts, and whether the
+ * file switched to per-response token_usage_record lines (Codex writes one per
+ * response, so the ids themselves are not persisted).
  */
 export type CodexParseState = {
   parsedBytes: number;
@@ -39,6 +50,9 @@ export type CodexParseState = {
     models: string[];
     lastTotalUsage?: CodexTokenCounts;
     responseMode?: boolean;
+    threadId?: string;
+    forked?: boolean;
+    copied?: true | number;
   };
 };
 
@@ -149,11 +163,14 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
     result.sourceMeta.push(meta);
     const context: CodexFileContext = resume
       ? {
+          threadId: resume.context.threadId,
           sessionId: resume.context.sessionId,
           currentModel: resume.context.currentModel,
           models: new Set(resume.context.models),
           lastTotalUsage: resume.context.lastTotalUsage ? { ...resume.context.lastTotalUsage } : undefined,
           responseIds: resume.context.responseMode ? new Set() : undefined,
+          forked: resume.context.forked,
+          copied: resume.context.copied,
         }
       : {
           sessionId: path.basename(plainPath(filePath), path.extname(plainPath(filePath))),
@@ -264,7 +281,7 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
       result.warnings.push(issue("warning", "missing_tokens", "Codex token_count event has info but no token usage payload.", filePath, this.provider, line));
       return;
     }
-    if (!usage) {
+    if (!usage || (isTokenCount && context.copied !== undefined)) {
       return;
     }
 
@@ -276,11 +293,10 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
     if (object["type"] === "token_usage_record") {
       // An empty set still selects response mode; id-less records stay separate.
       const seen = context.responseIds ??= new Set<string>();
-      // `codex fork` copies the parent's records into the child rollout, whose file name carries the child's thread id.
+      // `codex fork` copies the parent's records into the child rollout.
       // Skip them only after switching modes, so the copied token_count that follows is skipped too.
-      const fileThreadId = threadIdPattern.exec(path.basename(filePath))?.[0];
       const threadId = firstString(object, ["payload.thread_id"]);
-      if (fileThreadId && threadId && threadId.toLowerCase() !== fileThreadId.toLowerCase()) {
+      if (context.threadId && threadId && threadId !== context.threadId) {
         return;
       }
       const responseId = firstString(object, ["payload.response_id"]);
@@ -308,16 +324,14 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
   private usageForRecord(object: Record<string, unknown>, payload: Record<string, unknown> | undefined, context: CodexFileContext): CodexTokenCounts | undefined {
     if (object["type"] === "event_msg" && payload) {
       const totalUsage = countsFromCodexUsage(asObject(valueAt(payload, "info.total_token_usage")));
-      if (totalUsage) {
-        const delta = deltaCounts(totalUsage, context.lastTotalUsage);
-        context.lastTotalUsage = totalUsage;
-        return delta;
-      }
       const lastUsage = countsFromCodexUsage(asObject(valueAt(payload, "info.last_token_usage")));
-      if (lastUsage) {
+      if (!totalUsage) {
         return lastUsage;
       }
-      return undefined;
+      // Codex 0.151+ forks reference the parent's history instead of copying it, but may carry on its total.
+      const delta = context.forked && !context.lastTotalUsage && lastUsage ? lastUsage : deltaCounts(totalUsage, context.lastTotalUsage);
+      context.lastTotalUsage = totalUsage;
+      return delta;
     }
 
     const genericUsage = asObject(object["usage"]) ?? asObject(valueAt(object, "message.usage")) ?? asObject(valueAt(object, "response.usage")) ?? asObject(valueAt(object, "payload.usage"));
@@ -329,6 +343,32 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
     if (model) {
       context.currentModel = model;
       context.models.add(model);
+    }
+    if (object["type"] === "session_meta") {
+      const metaThreadId = firstString(object, ["payload.id"]);
+      const isParent = context.threadId !== undefined && metaThreadId !== undefined && metaThreadId !== context.threadId;
+      if (isParent || (!context.threadId && firstString(object, ["payload.forked_from_id"]))) {
+        context.forked = true;
+        context.copied = Date.parse(firstString(object, ["timestamp"]) ?? "");
+      }
+      if (isParent) {
+        return;
+      }
+      context.threadId ??= metaThreadId;
+    } else if (context.forked) {
+      const turnId = firstString(object, ["payload.turn_id"]);
+      if (context.threadId && turnId && timeOrderedIdPattern.test(turnId) && timeOrderedIdPattern.test(context.threadId)) {
+        // A turn older than this thread belongs to the parent.
+        context.copied = turnId.slice(0, 13) < context.threadId.slice(0, 13) ? true : undefined;
+      } else if (typeof context.copied === "number") {
+        const at = Date.parse(firstString(object, ["timestamp"]) ?? "");
+        context.copied = at - context.copied < copiedEventMaxGapMs ? at : undefined;
+      }
+      if (object["type"] === "turn_context" && context.copied === undefined && firstString(object, ["payload.root_turn_id"])) {
+        // Codex 0.153+ writes this field along with a token_usage_record per response, so a token_count without one
+        // only repeats the parent's total after a failed request.
+        context.responseIds ??= new Set();
+      }
     }
     // token_usage_record's payload.session_id is the root thread, which would fold subagent rollouts into it.
     const sessionId = object["type"] === "token_usage_record" ? undefined : firstString(object, sessionIdPaths);
@@ -368,6 +408,9 @@ function serializeCodexContext(context: CodexFileContext): CodexParseState["cont
     models: [...context.models].sort(),
     lastTotalUsage: context.lastTotalUsage ? { ...context.lastTotalUsage } : undefined,
     responseMode: context.responseIds ? true : undefined,
+    threadId: context.threadId,
+    forked: context.forked,
+    copied: context.copied,
   };
 }
 
@@ -398,6 +441,9 @@ function validateCodexParseState(value: unknown): CodexParseState | undefined {
     !Array.isArray(context.models) ||
     context.models.some((model) => typeof model !== "string") ||
     (context.responseMode !== undefined && typeof context.responseMode !== "boolean") ||
+    (context.forked !== undefined && typeof context.forked !== "boolean") ||
+    (context.threadId !== undefined && typeof context.threadId !== "string") ||
+    (context.copied !== undefined && context.copied !== true && !Number.isFinite(context.copied)) ||
     !validOptionalCounts(context.lastTotalUsage)
   ) {
     return undefined;

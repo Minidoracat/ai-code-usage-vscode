@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## Pending release
+
+### Fixed
+
+- 修正 Claude Code 2.1.246 起費用重複計算：記錄檔新增的 `cost-state` 是整個對話的累計費用，原本被當成另一筆用量再加一次，還會誤報 `missing_tokens`。現在略過這一行，費用只依逐則訊息估算；Claude Code 不逐則記錄的 `/btw` 問答因此不計入。token 數不變（#31）。
+- 修正 Codex 對話分岔後重複計算父對話用量，包含帶著對話歷史啟動的子代理：用 0.150 以前開的對話，分岔時會把父對話的 `token_count` 抄進新記錄檔（升級後才分岔也一樣）；0.151 起開的對話預設不再抄寫，但累計值可能從父對話的總量接著算。兩種都改為只計分岔後的用量，並歸在分岔出來的對話，不再算到父對話名下（#14）。
+- 解析器版本更新為 `local-json-v9-codex-fork-cost-state`，升級後自動從原始記錄檔重建快取，不需手動刪除先前算錯的結果。VS Code 1.100 以前讀不到 Codex 壓縮的 `.jsonl.zst`，重建後這些檔案先前匯入的用量會消失，改用 1.101 以上即可恢復。
+
 ## 0.1.10 - 2026-12-21
 
 ### Added
