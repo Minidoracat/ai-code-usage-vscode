@@ -8,15 +8,16 @@ import { codexArchivedSessionsPath, usageFileNameFilter } from "../services/Sour
 
 const modelContextPaths = ["model", "message.model", "response.model", "payload.model", "payload.collaboration_mode.settings.model"];
 const sessionIdPaths = ["sessionId", "session_id", "conversationId", "conversation_id", "uuid", "payload.id", "payload.session_id"];
-const threadIdPattern = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
 // UUIDv7 ids start with their creation time, so the first 13 characters compare chronologically.
 const timeOrderedIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7/;
-// Codex before 0.100 has no turn ids. It writes a fork's copied events in one burst (0-1 ms apart in samples),
-// while the fork's own first token_count waits for a model response.
+// Codex before 0.100 has no turn ids, but writes a fork's copied events in one burst (0-1 ms apart in samples).
+// shortcut: misreads a copy that stalls longer, or a fork's own response this fast; compare with the parent file if that shows up.
 const copiedEventMaxGapMs = 200;
+// Codex 0.153+ writes a token_usage_record per response.
+const usageRecordVersionPattern = /^(?:0\.(?:15[3-9]|1[6-9]\d|[2-9]\d\d)|[1-9]\d*\.\d+)\./;
 
 type CodexFileContext = {
-  /** Lower-cased thread id from the rollout file name; absent for other files. */
+  /** The file's own thread: the id of its first session_meta. */
   threadId?: string;
   sessionId: string;
   currentModel?: string;
@@ -26,8 +27,8 @@ type CodexFileContext = {
   responseIds?: Set<string>;
   /** The thread was forked, so its cumulative total may start from the parent's. */
   forked?: boolean;
-  /** Time of the latest event copied from the parent; absent outside the copied prefix. */
-  copiedAt?: number;
+  /** Set while reading events copied from the parent: `true` once a turn id proves it, until then the latest event's time. */
+  copied?: true | number;
 };
 
 /**
@@ -50,8 +51,9 @@ export type CodexParseState = {
     models: string[];
     lastTotalUsage?: CodexTokenCounts;
     responseMode?: boolean;
+    threadId?: string;
     forked?: boolean;
-    copiedAt?: number;
+    copied?: true | number;
   };
 };
 
@@ -160,20 +162,18 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
   ): Promise<CodexParseState | undefined> {
     const meta = sourceMeta(filePath, "jsonl", readAt);
     result.sourceMeta.push(meta);
-    const threadId = threadIdPattern.exec(path.basename(filePath))?.[0].toLowerCase();
     const context: CodexFileContext = resume
       ? {
-          threadId,
+          threadId: resume.context.threadId,
           sessionId: resume.context.sessionId,
           currentModel: resume.context.currentModel,
           models: new Set(resume.context.models),
           lastTotalUsage: resume.context.lastTotalUsage ? { ...resume.context.lastTotalUsage } : undefined,
           responseIds: resume.context.responseMode ? new Set() : undefined,
           forked: resume.context.forked,
-          copiedAt: resume.context.copiedAt,
+          copied: resume.context.copied,
         }
       : {
-          threadId,
           sessionId: path.basename(plainPath(filePath), path.extname(plainPath(filePath))),
           models: new Set(),
         };
@@ -282,7 +282,7 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
       result.warnings.push(issue("warning", "missing_tokens", "Codex token_count event has info but no token usage payload.", filePath, this.provider, line));
       return;
     }
-    if (!usage || (isTokenCount && context.copiedAt !== undefined)) {
+    if (!usage || (isTokenCount && context.copied !== undefined)) {
       return;
     }
 
@@ -294,10 +294,10 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
     if (object["type"] === "token_usage_record") {
       // An empty set still selects response mode; id-less records stay separate.
       const seen = context.responseIds ??= new Set<string>();
-      // `codex fork` copies the parent's records into the child rollout, whose file name carries the child's thread id.
+      // `codex fork` copies the parent's records into the child rollout.
       // Skip them only after switching modes, so the copied token_count that follows is skipped too.
       const threadId = firstString(object, ["payload.thread_id"]);
-      if (context.threadId && threadId && threadId.toLowerCase() !== context.threadId) {
+      if (context.threadId && threadId && threadId !== context.threadId) {
         return;
       }
       const responseId = firstString(object, ["payload.response_id"]);
@@ -345,24 +345,30 @@ export class CodexUsageAdapter extends JsonUsageAdapter {
       context.currentModel = model;
       context.models.add(model);
     }
-    const isMeta = object["type"] === "session_meta";
-    if (isMeta || context.copiedAt !== undefined) {
-      const at = Date.parse(firstString(object, ["timestamp"]) ?? "");
-      const metaThreadId = isMeta ? firstString(object, ["payload.id"])?.toLowerCase() : undefined;
-      if (context.threadId && metaThreadId && metaThreadId !== context.threadId) {
-        // The parent's own session_meta opens the events a fork copied from it.
-        context.copiedAt = at;
+    if (object["type"] === "session_meta") {
+      const metaThreadId = firstString(object, ["payload.id"]);
+      const isParent = context.threadId !== undefined && metaThreadId !== undefined && metaThreadId !== context.threadId;
+      if (isParent || (!context.threadId && firstString(object, ["payload.forked_from_id"]))) {
+        context.forked = true;
+        context.copied = Date.parse(firstString(object, ["timestamp"]) ?? "");
+      }
+      if (isParent) {
         return;
       }
-      if (context.copiedAt !== undefined) {
-        const turnId = firstString(object, ["payload.turn_id"])?.toLowerCase();
-        // A turn older than this thread belongs to the parent.
-        const copied = context.threadId && turnId && timeOrderedIdPattern.test(turnId) && timeOrderedIdPattern.test(context.threadId)
-          ? turnId.slice(0, 13) < context.threadId.slice(0, 13)
-          : at - context.copiedAt < copiedEventMaxGapMs;
-        context.copiedAt = copied ? at : undefined;
+      context.threadId ??= metaThreadId;
+      if (context.forked && usageRecordVersionPattern.test(firstString(object, ["payload.cli_version"]) ?? "")) {
+        // Its token_counts before the first record are copies, or the parent's total repeated after a failed request.
+        context.responseIds ??= new Set();
       }
-      context.forked ||= isMeta && firstString(object, ["payload.forked_from_id"]) !== undefined;
+    } else if (context.forked) {
+      const turnId = firstString(object, ["payload.turn_id"]);
+      if (context.threadId && turnId && timeOrderedIdPattern.test(turnId) && timeOrderedIdPattern.test(context.threadId)) {
+        // A turn older than this thread belongs to the parent.
+        context.copied = turnId.slice(0, 13) < context.threadId.slice(0, 13) ? true : undefined;
+      } else if (typeof context.copied === "number") {
+        const at = Date.parse(firstString(object, ["timestamp"]) ?? "");
+        context.copied = at - context.copied < copiedEventMaxGapMs ? at : undefined;
+      }
     }
     // token_usage_record's payload.session_id is the root thread, which would fold subagent rollouts into it.
     const sessionId = object["type"] === "token_usage_record" ? undefined : firstString(object, sessionIdPaths);
@@ -402,8 +408,9 @@ function serializeCodexContext(context: CodexFileContext): CodexParseState["cont
     models: [...context.models].sort(),
     lastTotalUsage: context.lastTotalUsage ? { ...context.lastTotalUsage } : undefined,
     responseMode: context.responseIds ? true : undefined,
+    threadId: context.threadId,
     forked: context.forked,
-    copiedAt: context.copiedAt,
+    copied: context.copied,
   };
 }
 
@@ -435,7 +442,8 @@ function validateCodexParseState(value: unknown): CodexParseState | undefined {
     context.models.some((model) => typeof model !== "string") ||
     (context.responseMode !== undefined && typeof context.responseMode !== "boolean") ||
     (context.forked !== undefined && typeof context.forked !== "boolean") ||
-    (context.copiedAt !== undefined && !Number.isFinite(context.copiedAt)) ||
+    (context.threadId !== undefined && typeof context.threadId !== "string") ||
+    (context.copied !== undefined && context.copied !== true && !Number.isFinite(context.copied)) ||
     !validOptionalCounts(context.lastTotalUsage)
   ) {
     return undefined;
