@@ -523,6 +523,8 @@ test("Claude Haiku 5.5 tiers on the whole prompt, cache reads and writes include
 test("current catalog prices the December 2026 model additions", async () => {
   const pricing = new PricingService(await srcCatalog());
   for (const [provider, model, tokens, amount] of [
+    ["claude", "claude-opus-5-6", { input: 1_000_000, cacheRead: 1_000_000 }, 4.2],
+    ["claude", "claude-sonnet-5-6[1m]", { output: 1_000_000, cacheRead: 1_000_000 }, 10.1],
     ["claude", "claude-opus-5-5", { input: 1_000_000, cacheRead: 1_000_000 }, 4.2],
     ["claude", "claude-fable-5.2[1m]", { output: 1_000_000 }, 40],
     ["claude", "claude-sonnet-5-5", { cacheRead: 1_000_000 }, 0.1],

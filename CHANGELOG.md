@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Pending release
 
+### Added
+
+- 價格表新增 Claude Opus 5.6 與 Sonnet 5.6，費用與 5.5 同價；先前這兩個模型的費用估不出來。官方頁面仍列出的其他模型於 2026-12-24 重新核對，價格沒有變動。
+
 ### Fixed
 
 - 修正 Claude Code 2.1.246 起費用重複計算：記錄檔新增的 `cost-state` 是整個對話的累計費用，原本被當成另一筆用量再加一次，還會誤報 `missing_tokens`。現在略過這一行，費用只依逐則訊息估算；Claude Code 不逐則記錄的 `/btw` 問答因此不計入。token 數不變（#31）。
